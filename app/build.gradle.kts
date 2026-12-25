@@ -23,7 +23,8 @@ android {
     testOptions { unitTests.isReturnDefaultValues = true }
 }
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
+    // Pin Compose to a release compatible with AGP 8.13.2 and compileSdk 36.
+    val composeBom = platform("androidx.compose:compose-bom:2025.11.00")
     implementation(composeBom)
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.activity:activity-compose:1.12.0")
