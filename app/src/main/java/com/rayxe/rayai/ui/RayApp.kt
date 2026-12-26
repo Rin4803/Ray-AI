@@ -679,6 +679,9 @@ private fun SettingsScreen(
                     Text(it, color = MaterialTheme.colorScheme.error)
                 }
                 when {
+                    localAiState.verifying -> {
+                        Text("กำลังตรวจสอบขนาดและค่า SHA-256 ของโมเดล เพื่อป้องกันไฟล์เสีย")
+                    }
                     localAiState.downloading -> {
                         Text("ดาวน์โหลดแล้ว " + localAiState.downloadProgress + "%")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

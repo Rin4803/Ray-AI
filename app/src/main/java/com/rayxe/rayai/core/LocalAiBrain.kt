@@ -16,6 +16,8 @@ import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.rayxe.rayai.data.ChatMessage
 import java.io.File
+import java.io.FileInputStream
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
@@ -33,6 +35,7 @@ import kotlinx.coroutines.sync.withLock
 data class LocalAiState(
     val modelAvailable: Boolean = false,
     val downloading: Boolean = false,
+    val verifying: Boolean = false,
     val downloadProgress: Int = 0,
     val loading: Boolean = false,
     val ready: Boolean = false,
@@ -64,6 +67,7 @@ class LocalAiBrain(context: Context) : AutoCloseable {
     private var engine: Engine? = null
     private var conversation: Conversation? = null
     private var loadedPath: String? = null
+    private var verificationRunning = false
     @Volatile private var closed = false
 
     private val downloadPoll = object : Runnable {
@@ -72,25 +76,102 @@ class LocalAiBrain(context: Context) : AutoCloseable {
 
     init {
         val savedId = prefs.getLong(KEY_DOWNLOAD_ID, NO_DOWNLOAD)
-        if (savedId != NO_DOWNLOAD && !mutableState.value.modelAvailable) {
-            mutableState.update { it.copy(downloading = true, status = "กำลังตรวจสอบการดาวน์โหลดโมเดล...") }
+        if (savedId != NO_DOWNLOAD) {
+            mutableState.update { it.copy(downloading = true, verifying = false, status = "กำลังตรวจสอบการดาวน์โหลดโมเดล...") }
             handler.post(downloadPoll)
+        } else if (modelFile.isFile && !isVerifiedModelAvailable()) {
+            verifyModelFile()
         }
     }
 
     private fun initialState(): LocalAiState {
-        val available = modelFile.isFile && modelFile.length() >= MIN_MODEL_BYTES
+        val available = isVerifiedModelAvailable()
         return LocalAiState(
             modelAvailable = available,
-            status = if (available) "พบโมเดล AI ในเครื่อง · พร้อมโหลด" else "ยังไม่ได้ติดตั้งโมเดล AI ในเครื่อง"
+            verifying = modelFile.isFile && !available,
+            status = when {
+                available -> "พบโมเดล AI ที่ตรวจสอบแล้ว · พร้อมโหลด"
+                modelFile.isFile -> "พบไฟล์โมเดล · กำลังตรวจสอบความสมบูรณ์"
+                else -> "ยังไม่ได้ติดตั้งโมเดล AI ในเครื่อง"
+            }
         )
+    }
+
+    private fun isVerifiedModelAvailable(): Boolean =
+        modelFile.isFile &&
+            modelFile.length() == MODEL_SIZE_BYTES &&
+            prefs.getString(KEY_VERIFIED_SHA256, null) == MODEL_SHA256
+
+    /**
+     * Verify the downloaded model before LiteRT-LM can load it. DownloadManager's
+     * SUCCESSFUL state alone does not prove that a redirected large-file download
+     * matches the model published by the upstream repository.
+     */
+    private fun verifyModelFile() {
+        if (closed || verificationRunning) return
+        verificationRunning = true
+        mutableState.update {
+            it.copy(
+                modelAvailable = false,
+                downloading = false,
+                verifying = true,
+                loading = false,
+                ready = false,
+                status = "ดาวน์โหลดเสร็จแล้ว · กำลังตรวจสอบไฟล์โมเดล",
+                error = null
+            )
+        }
+        scope.launch {
+            val result = runCatching {
+                check(modelFile.isFile) { "ไม่พบไฟล์โมเดลที่ดาวน์โหลด" }
+                check(modelFile.length() == MODEL_SIZE_BYTES) {
+                    "ขนาดไฟล์ไม่ตรงกับต้นฉบับ (${modelFile.length()} bytes)"
+                }
+                val digest = MessageDigest.getInstance("SHA-256")
+                FileInputStream(modelFile).use { input ->
+                    val buffer = ByteArray(1024 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        digest.update(buffer, 0, count)
+                    }
+                }
+                val actual = digest.digest().joinToString("") { byte -> "%02x".format(byte) }
+                check(actual.equals(MODEL_SHA256, ignoreCase = true)) {
+                    "ค่า SHA-256 ของไฟล์ไม่ตรงกับโมเดลต้นฉบับ"
+                }
+            }
+            handler.post {
+                verificationRunning = false
+                if (!closed) {
+                    if (result.isSuccess) {
+                        prefs.edit().putString(KEY_VERIFIED_SHA256, MODEL_SHA256).apply()
+                        mutableState.value = LocalAiState(
+                            modelAvailable = true,
+                            status = "ตรวจสอบไฟล์โมเดลผ่านแล้ว · พร้อมโหลดสมอง AI"
+                        )
+                    } else {
+                        prefs.edit().remove(KEY_VERIFIED_SHA256).apply()
+                        runCatching { if (modelFile.exists()) modelFile.delete() }
+                        mutableState.value = LocalAiState(
+                            status = "ไฟล์โมเดลไม่สมบูรณ์หรือไม่ตรงกับต้นฉบับ",
+                            error = result.exceptionOrNull()?.message ?: "ตรวจสอบ SHA-256 ไม่สำเร็จ"
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun downloadModel(allowMetered: Boolean = false) {
         if (closed) return
-        if (modelFile.isFile && modelFile.length() >= MIN_MODEL_BYTES) {
-            mutableState.update {
-                it.copy(modelAvailable = true, downloading = false, status = "พบโมเดล AI ในเครื่อง · พร้อมโหลด", error = null)
+        if (modelFile.isFile) {
+            if (isVerifiedModelAvailable()) {
+                mutableState.update {
+                    it.copy(modelAvailable = true, downloading = false, verifying = false, status = "พบโมเดล AI ที่ตรวจสอบแล้ว · พร้อมโหลด", error = null)
+                }
+            } else {
+                verifyModelFile()
             }
             return
         }
@@ -148,7 +229,9 @@ class LocalAiBrain(context: Context) : AutoCloseable {
         val id = prefs.getLong(KEY_DOWNLOAD_ID, NO_DOWNLOAD)
         if (id != NO_DOWNLOAD) runCatching { downloadManager.remove(id) }
         prefs.edit().remove(KEY_DOWNLOAD_ID).remove(KEY_ALLOW_METERED).apply()
-        runCatching { if (modelFile.exists() && modelFile.length() < MIN_MODEL_BYTES) modelFile.delete() }
+        runCatching {
+            if (modelFile.exists() && !isVerifiedModelAvailable()) modelFile.delete()
+        }
         mutableState.value = initialState().copy(status = "ยกเลิกการดาวน์โหลดแล้ว")
     }
 
@@ -209,33 +292,52 @@ class LocalAiBrain(context: Context) : AutoCloseable {
                 }
                 DownloadManager.STATUS_SUCCESSFUL -> {
                     prefs.edit().remove(KEY_DOWNLOAD_ID).remove(KEY_ALLOW_METERED).apply()
-                    val valid = modelFile.isFile && modelFile.length() >= MIN_MODEL_BYTES
-                    mutableState.value = if (valid) {
-                        LocalAiState(modelAvailable = true, status = "ดาวน์โหลดโมเดลเสร็จแล้ว · พร้อมโหลดสมอง AI")
-                    } else {
-                        LocalAiState(
-                            status = "ไฟล์โมเดลที่ดาวน์โหลดมาไม่ครบ",
-                            error = "ขนาดไฟล์ไม่ตรงกับโมเดลที่ต้องการ กรุณาลบไฟล์แล้วดาวน์โหลดใหม่"
-                        )
-                    }
+                    verifyModelFile()
                 }
                 DownloadManager.STATUS_FAILED -> {
                     val reason = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
                     prefs.edit().remove(KEY_DOWNLOAD_ID).remove(KEY_ALLOW_METERED).apply()
                     runCatching { if (modelFile.exists()) modelFile.delete() }
                     mutableState.update {
-                        it.copy(downloading = false, error = "DownloadManager error " + reason, status = "ดาวน์โหลดโมเดลไม่สำเร็จ")
+                        it.copy(
+                            downloading = false,
+                            verifying = false,
+                            error = downloadFailureMessage(reason),
+                            status = "ดาวน์โหลดโมเดลไม่สำเร็จ"
+                        )
                     }
                 }
             }
         }
     }
 
+
+    private fun downloadFailureMessage(reason: Int): String = when (reason) {
+        DownloadManager.ERROR_INSUFFICIENT_SPACE ->
+            "พื้นที่จัดเก็บไม่พอ · ต้องมีพื้นที่ว่างมากกว่า 614 MB และเผื่อพื้นที่สำหรับการตรวจสอบ"
+        DownloadManager.ERROR_DEVICE_NOT_FOUND ->
+            "ไม่พบพื้นที่จัดเก็บปลายทาง · ตรวจสอบพื้นที่ว่างในเครื่อง"
+        DownloadManager.ERROR_HTTP_DATA_ERROR ->
+            "ข้อมูลจากเซิร์ฟเวอร์ขาดช่วง · ตรวจอินเทอร์เน็ตแล้วลองใหม่"
+        DownloadManager.ERROR_UNHANDLED_HTTP_CODE ->
+            "เซิร์ฟเวอร์ปฏิเสธการดาวน์โหลด (HTTP error)"
+        DownloadManager.ERROR_TOO_MANY_REDIRECTS ->
+            "เซิร์ฟเวอร์ส่งต่อการดาวน์โหลดหลายครั้งเกินไป"
+        DownloadManager.ERROR_CANNOT_RESUME ->
+            "ดาวน์โหลดต่อจากจุดเดิมไม่ได้ · เริ่มดาวน์โหลดใหม่"
+        DownloadManager.ERROR_FILE_ERROR ->
+            "Android เขียนไฟล์โมเดลไม่ได้ · ตรวจสอบพื้นที่จัดเก็บ"
+        DownloadManager.ERROR_BLOCKED ->
+            "การดาวน์โหลดถูกบล็อกโดยนโยบายเครือข่ายหรือระบบ"
+        else -> "DownloadManager error $reason · ตรวจอินเทอร์เน็ตและพื้นที่ว่าง"
+    }
+
     fun loadModel(history: List<ChatMessage>, memories: List<String>) {
         if (closed) return
-        if (!modelFile.isFile || modelFile.length() < MIN_MODEL_BYTES) {
-            mutableState.update {
-                it.copy(modelAvailable = false, error = "ไม่พบไฟล์โมเดลครบถ้วน", status = "ต้องดาวน์โหลดโมเดลก่อน")
+        if (!isVerifiedModelAvailable()) {
+            if (modelFile.isFile) verifyModelFile()
+            else mutableState.update {
+                it.copy(modelAvailable = false, verifying = false, error = "ไม่พบไฟล์โมเดลที่ตรวจสอบแล้ว", status = "ต้องดาวน์โหลดโมเดลก่อน")
             }
             return
         }
@@ -378,7 +480,7 @@ class LocalAiBrain(context: Context) : AutoCloseable {
         handler.removeCallbacks(downloadPoll)
         val id = prefs.getLong(KEY_DOWNLOAD_ID, NO_DOWNLOAD)
         if (id != NO_DOWNLOAD) runCatching { downloadManager.remove(id) }
-        prefs.edit().remove(KEY_DOWNLOAD_ID).apply()
+        prefs.edit().remove(KEY_DOWNLOAD_ID).remove(KEY_VERIFIED_SHA256).apply()
         scope.launch {
             mutex.withLock {
                 releaseModel()
@@ -470,8 +572,10 @@ class LocalAiBrain(context: Context) : AutoCloseable {
         private const val PREFS_NAME = "ray_local_ai"
         private const val KEY_DOWNLOAD_ID = "model_download_id"
         private const val KEY_ALLOW_METERED = "allow_metered_download"
+        private const val KEY_VERIFIED_SHA256 = "verified_model_sha256"
         private const val NO_DOWNLOAD = -1L
-        private const val MIN_MODEL_BYTES = 500_000_000L
+        const val MODEL_SIZE_BYTES = 613_722_264L
+        const val MODEL_SHA256 = "c5f39b4191926786c3e6668b62af4d6eb15248dfc7a5348252a9b406f33f2108"
         private const val POLL_INTERVAL_MS = 1000L
         private const val MAX_HISTORY_MESSAGES = 8
         private const val MAX_HISTORY_MESSAGE_CHARS = 700
