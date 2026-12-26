@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.PointF
 import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
@@ -21,7 +22,7 @@ import kotlin.math.min
 class RayRegionSelectorView(
     context: Context,
     private val source: Bitmap,
-    private val onSelection: (Bitmap?) -> Unit
+    private val onSelection: (Bitmap?, PointF?) -> Unit
 ) : View(context) {
     private val density = resources.displayMetrics.density
     private val imageToView = Matrix()
@@ -136,7 +137,7 @@ class RayRegionSelectorView(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (cancelBounds.contains(event.x, event.y)) {
-                    finish(null)
+                    finish(null, null)
                     return true
                 }
                 if (!imageBounds.contains(event.x, event.y)) return false
@@ -162,7 +163,7 @@ class RayRegionSelectorView(
                     invalidate()
                     return true
                 }
-                finish(createCrop())
+                finish(createCrop(), selectedCenter())
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
@@ -206,16 +207,26 @@ class RayRegionSelectorView(
         }.getOrNull()
     }
 
+
+    private fun selectedCenter(): PointF? {
+        if (selectionBounds.isEmpty) return null
+        val mapped = RectF(selectionBounds)
+        if (!viewToImage.mapRect(mapped)) return null
+        val x = (mapped.centerX() / source.width).coerceIn(0f, 1f)
+        val y = (mapped.centerY() / source.height).coerceIn(0f, 1f)
+        return PointF(x, y)
+    }
+
     fun dispose() {
         if (!source.isRecycled) source.recycle()
     }
 
-    private fun finish(bitmap: Bitmap?) {
+    private fun finish(bitmap: Bitmap?, normalizedPoint: PointF?) {
         if (finished) {
             bitmap?.recycle()
             return
         }
         finished = true
-        onSelection(bitmap)
+        onSelection(bitmap, normalizedPoint)
     }
 }

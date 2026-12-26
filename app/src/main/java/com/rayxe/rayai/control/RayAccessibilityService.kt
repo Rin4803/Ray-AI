@@ -1,6 +1,7 @@
 package com.rayxe.rayai.control
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.app.DownloadManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -10,6 +11,8 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
+import android.graphics.Path
+import android.graphics.PointF
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -20,6 +23,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
 import android.view.Display
+import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -64,6 +68,9 @@ class RayAccessibilityService : AccessibilityService() {
     private var regionSelector: RayRegionSelectorView? = null
     private var pendingRegionLabels: String? = null
     private var isRegionOcrPending = false
+    private var lastSelectedPoint: PointF? = null
+    private var selectedRegionPackage: String? = null
+    private var selectedRegionAt = 0L
     private var activePlan: List<String>? = null
     private var activePlanGoal: String = ""
     private var activePlanIndex: Int = 0
@@ -85,6 +92,7 @@ class RayAccessibilityService : AccessibilityService() {
     private sealed interface PendingAction {
         data class Tap(val target: String) : PendingAction
         data class Type(val value: String) : PendingAction
+        data object TapSelectedRegion : PendingAction
     }
 
     companion object {
@@ -94,6 +102,7 @@ class RayAccessibilityService : AccessibilityService() {
         private const val PLAN_START_DELAY_MS = 250L
         private const val STEP_DELAY_MS = 650L
         private const val APP_TRANSITION_DELAY_MS = 1600L
+        private const val SELECTED_REGION_TTL_MS = 60_000L
         private const val OCR_POLL_INTERVAL_MS = 1200L
         private const val MIN_TESSDATA_BYTES = 100_000L
         private const val MAX_OCR_TEXT_CHARS = 1600
@@ -664,16 +673,21 @@ class RayAccessibilityService : AccessibilityService() {
             return
         }
 
+        val sourcePackage = activeAppRoot()?.packageName?.toString()
         lateinit var selector: RayRegionSelectorView
-        selector = RayRegionSelectorView(this, bitmap) { crop ->
+        selector = RayRegionSelectorView(this, bitmap) { crop, normalizedPoint ->
             runCatching { windowManager.removeView(selector) }
             selector.dispose()
             regionSelector = null
-            if (crop == null) {
+            if (crop == null || normalizedPoint == null) {
+                clearSelectedRegion()
                 pendingRegionLabels = null
                 isRegionOcrPending = false
                 setStatus("ยกเลิกการเลือกพื้นที่แล้ว", successOverride = false)
             } else {
+                lastSelectedPoint = normalizedPoint
+                selectedRegionPackage = sourcePackage
+                selectedRegionAt = SystemClock.elapsedRealtime()
                 analyzeSelectedRegion(crop)
             }
         }
@@ -1032,6 +1046,11 @@ class RayAccessibilityService : AccessibilityService() {
                 }
                 true
             }
+            RayDeviceCommand.TapSelectedRegion -> {
+                pending = PendingAction.TapSelectedRegion
+                askForConfirmation("กำลังจะส่งคำสั่งแตะจุดกึ่งกลางของกรอบที่คุณเลือกไว้ในแอปเดิม")
+                true
+            }
             is RayDeviceCommand.Type -> {
                 if (parsed.text.isBlank()) {
                     setStatus("ระบุข้อความที่ต้องการพิมพ์")
@@ -1226,15 +1245,89 @@ class RayAccessibilityService : AccessibilityService() {
         confirmArea?.visibility = View.GONE
         planWaitingForConfirmation = false
         planExecutingStep = activePlan != null
+        if (action == PendingAction.TapSelectedRegion) {
+            dispatchTapSelectedRegion()
+            return
+        }
         val result = when (action) {
             is PendingAction.Tap -> tapVisibleText(action.target)
             is PendingAction.Type -> typeIntoFocusedField(action.value)
+            PendingAction.TapSelectedRegion -> return
         }
         val success = when (action) {
             is PendingAction.Tap -> result.contains("แล้ว") && result.startsWith("แตะ")
             is PendingAction.Type -> result == "พิมพ์ข้อความแล้ว"
         }
         setStatus(result, successOverride = success)
+    }
+
+
+    /**
+     * A selected screen region can be tapped only once, after explicit confirmation,
+     * while the same app remains in the foreground. Coordinates are normalized from
+     * the screenshot so the overlay scaling does not change the target.
+     */
+    private fun dispatchTapSelectedRegion() {
+        val point = lastSelectedPoint
+        if (point == null) {
+            setStatus("ยังไม่ได้เลือกกรอบบนหน้าจอ · เลือกกรอบก่อนแล้วค่อยสั่งแตะ", successOverride = false)
+            return
+        }
+        if (selectedRegionAt == 0L ||
+            SystemClock.elapsedRealtime() - selectedRegionAt > SELECTED_REGION_TTL_MS
+        ) {
+            clearSelectedRegion()
+            setStatus("กรอบที่เลือกหมดอายุแล้ว · เลือกบริเวณใหม่ก่อนสั่งแตะ", successOverride = false)
+            return
+        }
+        val expectedPackage = selectedRegionPackage
+        val currentPackage = activeAppRoot()?.packageName?.toString()
+        if (expectedPackage.isNullOrBlank() || currentPackage != expectedPackage) {
+            clearSelectedRegion()
+            setStatus("หน้าจอเปลี่ยนจากตอนเลือกกรอบแล้ว · เลือกบริเวณใหม่เพื่อป้องกันการแตะผิดแอป", successOverride = false)
+            return
+        }
+
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealMetrics(metrics)
+        if (metrics.widthPixels <= 0 || metrics.heightPixels <= 0) {
+            setStatus("อ่านขนาดหน้าจอไม่ได้ จึงไม่ได้ส่งคำสั่งแตะ", successOverride = false)
+            return
+        }
+        val x = (point.x * metrics.widthPixels).coerceIn(1f, (metrics.widthPixels - 1).toFloat())
+        val y = (point.y * metrics.heightPixels).coerceIn(1f, (metrics.heightPixels - 1).toFloat())
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 90L))
+            .build()
+        val accepted = dispatchGesture(
+            gesture,
+            object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    clearSelectedRegion()
+                    setStatus("แตะจุดกึ่งกลางบริเวณที่เลือกแล้ว", successOverride = true)
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    clearSelectedRegion()
+                    setStatus("Android ยกเลิกการแตะบริเวณที่เลือก", successOverride = false)
+                }
+            },
+            screenHandler
+        )
+        if (accepted) {
+            setStatus("กำลังแตะจุดกึ่งกลางบริเวณที่เลือก...", completePlanStep = false)
+        } else {
+            clearSelectedRegion()
+            setStatus("Android ไม่รับคำสั่งแตะ · ตรวจว่าเปิดสิทธิ์ Gesture ของ RAY แล้ว", successOverride = false)
+        }
+    }
+
+    private fun clearSelectedRegion() {
+        lastSelectedPoint = null
+        selectedRegionPackage = null
+        selectedRegionAt = 0L
     }
 
     private fun activeAppRoot(): AccessibilityNodeInfo? {

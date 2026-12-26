@@ -13,6 +13,7 @@ sealed interface RayDeviceCommand {
     data object ScrollDown : RayDeviceCommand
     data object ScrollUp : RayDeviceCommand
     data class Tap(val target: String) : RayDeviceCommand
+    data object TapSelectedRegion : RayDeviceCommand
     data class Type(val text: String) : RayDeviceCommand
     data object Stop : RayDeviceCommand
 }
@@ -72,6 +73,12 @@ object RayCommandParser {
         if (closeTarget != null) {
             return RayDeviceCommand.CloseCurrent(closeTarget.takeIf { it.isNotBlank() })
         }
+
+        if (lower in setOf(
+                "แตะตรงที่เลือก", "กดตรงที่เลือก", "แตะบริเวณที่เลือก", "แตะตำแหน่งที่เลือก",
+                "แตะกรอบที่เลือก", "tap selected area", "tap selected region"
+            )
+        ) return RayDeviceCommand.TapSelectedRegion
 
         val tapTarget = afterPrefix(input, listOf("แตะ", "กด", "คลิก", "tap", "click"))
         if (tapTarget != null) return tapTarget.takeIf { it.isNotBlank() }?.let(RayDeviceCommand::Tap)

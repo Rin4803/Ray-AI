@@ -73,6 +73,7 @@ object RayModelResponseParser {
             "capture_screen" -> "อ่านภาพ"
             "select_screen_region" -> "เลือกบริเวณหน้าจอ"
             "tap_text" -> target.takeIf { it.isNotBlank() }?.let { "แตะ $it" }
+            "tap_selected_region" -> "แตะบริเวณที่เลือก"
             "type_text" -> target.takeIf { it.isNotBlank() }?.let { "พิมพ์ $it" }
             else -> null
         }

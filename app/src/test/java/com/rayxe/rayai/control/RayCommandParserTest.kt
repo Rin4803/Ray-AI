@@ -25,6 +25,8 @@ class RayCommandParserTest {
 
     @Test fun understandsTapAndType() {
         assertEquals(RayDeviceCommand.Tap("ค้นหา"), RayCommandParser.parse("แตะ ค้นหา"))
+        assertEquals(RayDeviceCommand.TapSelectedRegion, RayCommandParser.parse("แตะตรงที่เลือก"))
+        assertEquals(RayDeviceCommand.TapSelectedRegion, RayCommandParser.parse("tap selected region"))
         assertEquals(RayDeviceCommand.Type("สวัสดี"), RayCommandParser.parse("พิมพ์ สวัสดี"))
     }
 
