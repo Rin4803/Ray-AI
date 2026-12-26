@@ -327,8 +327,6 @@ class LocalAiBrain(context: Context) : AutoCloseable {
             "ดาวน์โหลดต่อจากจุดเดิมไม่ได้ · เริ่มดาวน์โหลดใหม่"
         DownloadManager.ERROR_FILE_ERROR ->
             "Android เขียนไฟล์โมเดลไม่ได้ · ตรวจสอบพื้นที่จัดเก็บ"
-        DownloadManager.ERROR_BLOCKED ->
-            "การดาวน์โหลดถูกบล็อกโดยนโยบายเครือข่ายหรือระบบ"
         else -> "DownloadManager error $reason · ตรวจอินเทอร์เน็ตและพื้นที่ว่าง"
     }
 
