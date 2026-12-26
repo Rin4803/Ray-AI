@@ -2,5 +2,5 @@
 <resources>
     <string name="app_name">RAY AI</string>
     <string name="accessibility_service_label">RAY AI - ควบคุมแอป</string>
-    <string name="accessibility_service_description">อนุญาตให้ RAY AI อ่านข้อความที่มองเห็นและแตะหรือพิมพ์ในแอปอื่น เฉพาะเมื่อคุณสั่งผ่านแถบลอย การอ่านหน้าจอจะไม่ทำงานตลอดเวลา</string>
+    <string name="accessibility_service_description">อนุญาตให้ RAY AI อ่านข้อความที่มองเห็นเมื่อคุณเปิดโหมดติดตามหน้าจอ และแตะหรือพิมพ์เมื่อคุณสั่งผ่านแถบลอย การอ่านหน้าจอสามารถหยุดได้จาก RAY AI</string>
 </resources>

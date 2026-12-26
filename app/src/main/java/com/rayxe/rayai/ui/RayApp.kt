@@ -1,7 +1,10 @@
 package com.rayxe.rayai.ui
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.provider.Settings
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -47,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,11 +60,13 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.rayxe.rayai.control.RayAccessibilityService
+import com.rayxe.rayai.control.RayCommandParser
+import com.rayxe.rayai.control.RayControlContract
 import com.rayxe.rayai.core.AssistantEngine
 import com.rayxe.rayai.data.ChatMessage
 import com.rayxe.rayai.data.LocalStore
 import com.rayxe.rayai.data.SavedMemory
-import com.rayxe.rayai.voice.SpeechInput
+import com.rayxe.rayai.voice.RayVoiceService
 import com.rayxe.rayai.voice.SpeechOutput
 
 private enum class RayTab(val title: String, val symbol: String) {
@@ -86,25 +92,46 @@ fun RayApp() {
     var selectedTab by remember { mutableStateOf(RayTab.CHAT) }
     var voiceOutputEnabled by remember { mutableStateOf(store.voiceOutputEnabled) }
     var accessibilityEnabled by remember { mutableStateOf(RayAccessibilityService.isEnabled(context)) }
-    var draft by remember { mutableStateOf("") }
-    var speechStatus by remember { mutableStateOf("ไมโครโฟนปิดอยู่") }
-    var speechOutputStatus by remember { mutableStateOf("กำลังเตรียมระบบเสียง...") }
-    val speechInput = remember {
-        SpeechInput(context, onResult = { draft = it }, onStatus = { speechStatus = it })
+    var voiceListeningEnabled by remember { mutableStateOf(RayVoiceService.isEnabled(context)) }
+    var screenMonitoringEnabled by remember {
+        mutableStateOf(
+            context.getSharedPreferences(RayControlContract.PREFS, android.content.Context.MODE_PRIVATE)
+                .getBoolean(RayControlContract.KEY_SCREEN_MONITORING, false)
+        )
     }
+    var latestScreenContext by remember {
+        mutableStateOf(
+            context.getSharedPreferences(RayControlContract.PREFS, android.content.Context.MODE_PRIVATE)
+                .getString(RayControlContract.KEY_LAST_SCREEN_TEXT, "").orEmpty()
+        )
+    }
+    var draft by remember { mutableStateOf("") }
+    var speechStatus by remember {
+        mutableStateOf(if (voiceListeningEnabled) "กำลังฟังต่อเนื่อง" else "ไมโครโฟนปิดอยู่")
+    }
+    var speechOutputStatus by remember { mutableStateOf("กำลังเตรียมระบบเสียง...") }
     val speechOutput = remember { SpeechOutput(context) { speechOutputStatus = it } }
 
     DisposableEffect(Unit) {
-        onDispose {
-            speechInput.close()
-            speechOutput.close()
-        }
+        onDispose { speechOutput.close() }
     }
 
     val microphonePermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) speechInput.start() else speechStatus = "ไม่ได้รับอนุญาตให้ใช้ไมโครโฟน"
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, RayVoiceService::class.java).setAction(RayControlContract.ACTION_START_LISTENING)
+            )
+            voiceListeningEnabled = true
+            speechStatus = "กำลังเปิดฟังต่อเนื่อง..."
+        } else {
+            voiceListeningEnabled = false
+            speechStatus = "ไม่ได้รับอนุญาตไมโครโฟน ไปที่ App info > Permissions > Microphone > Allow"
+        }
     }
 
     fun openAccessibilitySettings() {
@@ -113,13 +140,50 @@ fun RayApp() {
 
     fun refreshAccessibilityStatus() {
         accessibilityEnabled = RayAccessibilityService.isEnabled(context)
+        voiceListeningEnabled = RayVoiceService.isEnabled(context)
+        screenMonitoringEnabled = context.getSharedPreferences(
+            RayControlContract.PREFS, android.content.Context.MODE_PRIVATE
+        ).getBoolean(RayControlContract.KEY_SCREEN_MONITORING, false)
+        latestScreenContext = context.getSharedPreferences(
+            RayControlContract.PREFS, android.content.Context.MODE_PRIVATE
+        ).getString(RayControlContract.KEY_LAST_SCREEN_TEXT, "").orEmpty()
     }
 
     fun startListening() {
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-        if (granted) speechInput.start()
-        else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+        if (granted) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, RayVoiceService::class.java).setAction(RayControlContract.ACTION_START_LISTENING)
+            )
+            voiceListeningEnabled = true
+            speechStatus = "กำลังเปิดฟังต่อเนื่อง..."
+        } else {
+            val permissions = mutableListOf(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            microphonePermission.launch(permissions.toTypedArray())
+        }
+    }
+
+    fun stopListening() {
+        context.stopService(Intent(context, RayVoiceService::class.java))
+        voiceListeningEnabled = false
+        speechStatus = "ปิดการฟังต่อเนื่องแล้ว"
+    }
+
+    fun setScreenMonitoring(enabled: Boolean) {
+        screenMonitoringEnabled = enabled
+        context.getSharedPreferences(RayControlContract.PREFS, android.content.Context.MODE_PRIVATE)
+            .edit().putBoolean(RayControlContract.KEY_SCREEN_MONITORING, enabled).apply()
+        context.sendBroadcast(
+            RayControlContract.intent(context, RayControlContract.ACTION_SCREEN_MONITORING_STATUS)
+                .putExtra(RayControlContract.EXTRA_ENABLED, enabled)
+        )
     }
 
     fun appendMessage(message: ChatMessage) {
@@ -132,10 +196,61 @@ fun RayApp() {
         val text = raw.trim()
         if (text.isBlank()) return
         appendMessage(ChatMessage("user", text))
-        val answer = engine.reply(text, memories.size)
-        appendMessage(ChatMessage("assistant", answer))
-        if (voiceOutputEnabled) speechOutput.speak(answer)
+        if (accessibilityEnabled && RayCommandParser.parse(text) != null) {
+            context.sendBroadcast(
+                RayControlContract.intent(context, RayControlContract.ACTION_COMMAND)
+                    .putExtra(RayControlContract.EXTRA_TEXT, text)
+                    .putExtra(RayControlContract.EXTRA_SOURCE, "chat")
+            )
+        } else {
+            val answer = engine.reply(text, memories.size)
+            appendMessage(ChatMessage("assistant", answer))
+            if (voiceOutputEnabled && !voiceListeningEnabled) speechOutput.speak(answer)
+        }
         draft = ""
+    }
+
+    val currentVoiceOutputEnabled by rememberUpdatedState(voiceOutputEnabled)
+    val currentVoiceListeningEnabled by rememberUpdatedState(voiceListeningEnabled)
+    val currentAppendMessage by rememberUpdatedState<(ChatMessage) -> Unit> { appendMessage(it) }
+
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(receiverContext: android.content.Context?, intent: Intent?) {
+                when (intent?.action) {
+                    RayControlContract.ACTION_TRANSCRIPT -> {
+                        val spoken = intent.getStringExtra(RayControlContract.EXTRA_TEXT).orEmpty()
+                        if (spoken.isNotBlank()) currentAppendMessage(ChatMessage("user", spoken))
+                    }
+                    RayControlContract.ACTION_RESULT -> {
+                        val result = intent.getStringExtra(RayControlContract.EXTRA_TEXT).orEmpty()
+                        if (result.isNotBlank()) {
+                            currentAppendMessage(ChatMessage("assistant", result))
+                            if (currentVoiceOutputEnabled && !currentVoiceListeningEnabled) speechOutput.speak(result)
+                        }
+                    }
+                    RayControlContract.ACTION_STATUS -> {
+                        speechStatus = intent.getStringExtra(RayControlContract.EXTRA_TEXT).orEmpty()
+                        voiceListeningEnabled = intent.getBooleanExtra(RayControlContract.EXTRA_ENABLED, false)
+                    }
+                    RayControlContract.ACTION_SCREEN_CONTEXT -> {
+                        latestScreenContext = intent.getStringExtra(RayControlContract.EXTRA_TEXT).orEmpty()
+                    }
+                    RayControlContract.ACTION_SCREEN_MONITORING_STATUS -> {
+                        screenMonitoringEnabled = intent.getBooleanExtra(RayControlContract.EXTRA_ENABLED, false)
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(RayControlContract.ACTION_TRANSCRIPT)
+            addAction(RayControlContract.ACTION_RESULT)
+            addAction(RayControlContract.ACTION_STATUS)
+            addAction(RayControlContract.ACTION_SCREEN_CONTEXT)
+            addAction(RayControlContract.ACTION_SCREEN_MONITORING_STATUS)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
     Scaffold(
@@ -166,7 +281,10 @@ fun RayApp() {
             RayTab.CHAT -> ChatScreen(
                 messages = messages, draft = draft, speechStatus = speechStatus,
                 voiceStatus = speechOutputStatus, onSpeakMessage = { speechOutput.speak(it) },
-                onDraftChange = { draft = it }, onSend = ::sendMessage, onListen = ::startListening,
+                voiceListeningEnabled = voiceListeningEnabled,
+                latestScreenContext = if (screenMonitoringEnabled) latestScreenContext else "",
+                onDraftChange = { draft = it }, onSend = ::sendMessage,
+                onToggleListening = { if (voiceListeningEnabled) stopListening() else startListening() },
                 modifier = Modifier.padding(padding)
             )
             RayTab.MEMORY -> MemoryScreen(
@@ -177,6 +295,8 @@ fun RayApp() {
             )
             RayTab.SKILLS -> SkillsScreen(
                 accessibilityEnabled = accessibilityEnabled,
+                voiceListeningEnabled = voiceListeningEnabled,
+                screenMonitoringEnabled = screenMonitoringEnabled,
                 onOpenAccessibilitySettings = ::openAccessibilitySettings,
                 onRefreshAccessibilityStatus = ::refreshAccessibilityStatus,
                 modifier = Modifier.padding(padding)
@@ -190,6 +310,10 @@ fun RayApp() {
                 },
                 voiceStatus = speechOutputStatus,
                 onTestVoice = { speechOutput.speak("สวัสดี ฉันคือ RAY AI นี่คือการทดสอบเสียงภาษาไทย") },
+                voiceListeningEnabled = voiceListeningEnabled,
+                onVoiceListeningChanged = { if (it) startListening() else stopListening() },
+                screenMonitoringEnabled = screenMonitoringEnabled,
+                onScreenMonitoringChanged = ::setScreenMonitoring,
                 accessibilityEnabled = accessibilityEnabled,
                 onOpenAccessibilitySettings = ::openAccessibilitySettings,
                 onRefreshAccessibilityStatus = ::refreshAccessibilityStatus,
@@ -207,8 +331,9 @@ fun RayApp() {
 @Composable
 private fun ChatScreen(
     messages: List<ChatMessage>, draft: String, speechStatus: String, voiceStatus: String,
+    voiceListeningEnabled: Boolean, latestScreenContext: String,
     onSpeakMessage: (String) -> Unit,
-    onDraftChange: (String) -> Unit, onSend: (String) -> Unit, onListen: () -> Unit,
+    onDraftChange: (String) -> Unit, onSend: (String) -> Unit, onToggleListening: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
@@ -230,6 +355,14 @@ private fun ChatScreen(
         Text("เสียงพูด: $voiceStatus", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp))
+        if (latestScreenContext.isNotBlank()) {
+            Text(
+                latestScreenContext.take(220),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.padding(start = 4.dp)
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             verticalAlignment = Alignment.Bottom,
@@ -241,10 +374,10 @@ private fun ChatScreen(
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences)
             )
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                IconButton(onClick = onListen, modifier = Modifier.size(48.dp)) {
-                    Text("🎙", style = MaterialTheme.typography.titleLarge)
+                IconButton(onClick = onToggleListening, modifier = Modifier.size(48.dp)) {
+                    Text(if (voiceListeningEnabled) "■" else "🎙", style = MaterialTheme.typography.titleLarge)
                 }
-                Text("พูด", style = MaterialTheme.typography.labelSmall)
+                Text(if (voiceListeningEnabled) "หยุดฟัง" else "ฟังตลอด", style = MaterialTheme.typography.labelSmall)
             }
             Button(onClick = { onSend(draft) }, modifier = Modifier.height(54.dp)) { Text("ส่ง") }
         }
@@ -318,6 +451,8 @@ private fun MemoryScreen(
 @Composable
 private fun SkillsScreen(
     accessibilityEnabled: Boolean,
+    voiceListeningEnabled: Boolean,
+    screenMonitoringEnabled: Boolean,
     onOpenAccessibilitySettings: () -> Unit,
     onRefreshAccessibilityStatus: () -> Unit,
     modifier: Modifier = Modifier
@@ -325,7 +460,8 @@ private fun SkillsScreen(
     val skills = listOf(
         "สนทนาออฟไลน์" to "พร้อมใช้งาน · ตอบด้วยกฎพื้นฐาน ไม่ใช่ LLM",
         "ความจำในเครื่อง" to "พร้อมใช้งาน · บันทึกและลบข้อมูลได้",
-        "รับเสียงเมื่อกดปุ่ม" to "ต้องอนุญาตไมโครโฟน · ขึ้นกับบริการรู้จำเสียงในเครื่อง",
+        "รับเสียงต่อเนื่อง" to if (voiceListeningEnabled) "เปิดอยู่ · หยุดได้จาก Chat หรือการแจ้งเตือน" else "ปิดอยู่ · เปิดได้จาก Chat หรือ Settings",
+        "ติดตามข้อความหน้าจอ" to if (screenMonitoringEnabled) "เปิดอยู่ · อ่านเฉพาะข้อความที่ Android เปิดเผย" else "ปิดอยู่ · เปิดได้จาก Settings",
         "อ่านข้อความออกเสียง" to "ขึ้นกับ Text-to-Speech และเสียงภาษาที่ติดตั้ง",
         "ค้นเว็บและข่าวสด" to "ยังไม่เปิดใช้",
         "แปลข้อความบนหน้าจอ" to "ยังไม่เปิดใช้",
@@ -368,6 +504,8 @@ private fun SkillsScreen(
 private fun SettingsScreen(
     voiceOutputEnabled: Boolean, onVoiceOutputChanged: (Boolean) -> Unit,
     voiceStatus: String, onTestVoice: () -> Unit,
+    voiceListeningEnabled: Boolean, onVoiceListeningChanged: (Boolean) -> Unit,
+    screenMonitoringEnabled: Boolean, onScreenMonitoringChanged: (Boolean) -> Unit,
     accessibilityEnabled: Boolean,
     onOpenAccessibilitySettings: () -> Unit,
     onRefreshAccessibilityStatus: () -> Unit,
@@ -394,11 +532,42 @@ private fun SettingsScreen(
                 Text("ความเป็นส่วนตัว", fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
                 Text("รุ่นนี้เก็บแชตและความจำไว้ในพื้นที่ส่วนตัวของแอป ไม่มีการอัปโหลดเนื้อหาแชต")
-                Text("การรับเสียงจะเริ่มเมื่อกดปุ่มไมโครโฟนเท่านั้น",
+                Text("เมื่อเปิดฟังต่อเนื่อง จะมีการแจ้งเตือนค้างและหยุดได้จากปุ่มหยุดฟัง การรู้จำเสียงอาจใช้อินเทอร์เน็ตตามบริการในเครื่อง",
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Text("สถานะเสียง: $voiceStatus", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("ฟังคำสั่งเสียงต่อเนื่อง", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "เปิดครั้งเดียวแล้วพูดคำสั่งได้เลย ไม่ต้องกดส่ง ระบบจะแสดงการแจ้งเตือนค้างขณะใช้ไมโครโฟน",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = voiceListeningEnabled, onCheckedChange = onVoiceListeningChanged)
+            }
+        }
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("ติดตามข้อความบนหน้าจออัตโนมัติ", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "อ่านข้อความที่ Android เปิดเผยเมื่อหน้าแอปเปลี่ยน ข้อมูลอยู่ในเครื่อง โหมดนี้อาจใช้แบตเตอรี่เพิ่ม",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = screenMonitoringEnabled, onCheckedChange = onScreenMonitoringChanged)
+            }
+        }
+        Text("สถานะไมโครโฟน: $speechStatus", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("สถานะเสียงพูด: $voiceStatus", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Button(onClick = onTestVoice) { Text("ทดลองเสียงภาษาไทย") }
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

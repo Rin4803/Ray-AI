@@ -1,16 +1,19 @@
 package com.rayxe.rayai.control
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
@@ -23,7 +26,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
-import java.util.Locale
+import androidx.core.content.ContextCompat
 import kotlin.math.abs
 
 /**
@@ -41,7 +44,15 @@ class RayAccessibilityService : AccessibilityService() {
     private var confirmArea: LinearLayout? = null
     private var confirmText: TextView? = null
     private var pending: PendingAction? = null
-    private var recognizer: SpeechRecognizer? = null
+    private var controlReceiver: BroadcastReceiver? = null
+    private val screenHandler = Handler(Looper.getMainLooper())
+    private var lastScreenReadAt = 0L
+    private var screenReadPending = false
+    private var screenToggleButton: Button? = null
+    private val screenReadRunnable = Runnable {
+        screenReadPending = false
+        captureScreenContext()
+    }
 
     private sealed interface PendingAction {
         data class Tap(val target: String) : PendingAction
@@ -62,20 +73,34 @@ class RayAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        registerControlReceiver()
         showBubble()
+        if (isScreenMonitoringEnabled()) scheduleScreenRead(force = true)
     }
 
-    /** Intentionally does not collect screen text from accessibility events. */
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    /** Screen text is sampled only after the user explicitly enables monitoring. */
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val item = event ?: return
+        if (!isScreenMonitoringEnabled()) return
+        when (item.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+            AccessibilityEvent.TYPE_VIEW_SCROLLED,
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
+            AccessibilityEvent.TYPE_VIEW_FOCUSED -> scheduleScreenRead()
+        }
+    }
 
     override fun onInterrupt() {
         cancelPending()
-        stopVoiceRecognition()
     }
 
     override fun onDestroy() {
         cancelPending()
-        stopVoiceRecognition()
+        screenHandler.removeCallbacks(screenReadRunnable)
+        controlReceiver?.let { runCatching { unregisterReceiver(it) } }
+        controlReceiver = null
         if (this::windowManager.isInitialized) {
             removeOverlay(panel)
             removeOverlay(bubble)
@@ -230,8 +255,12 @@ class RayAccessibilityService : AccessibilityService() {
             setPadding(0, dp(8), 0, dp(4))
         }
         actions.addView(makeButton("ส่ง") { runInputCommand() }, LinearLayout.LayoutParams(0, dp(42), 1f))
-        actions.addView(makeButton("ไมค์") { startVoiceInput() }, LinearLayout.LayoutParams(0, dp(42), 1f))
-        actions.addView(makeButton("อ่านหน้าจอ") { processCommand("อ่านหน้าจอ") }, LinearLayout.LayoutParams(0, dp(42), 1.3f))
+        val monitorButton = makeButton(if (isScreenMonitoringEnabled()) "หยุดอ่านจอ" else "อ่านจอตลอด") {
+            setScreenMonitoringEnabled(!isScreenMonitoringEnabled())
+        }
+        screenToggleButton = monitorButton
+        actions.addView(monitorButton, LinearLayout.LayoutParams(0, dp(42), 1.3f))
+        actions.addView(makeButton("อ่านตอนนี้") { setStatus(readVisibleText()) }, LinearLayout.LayoutParams(0, dp(42), 1.1f))
         root.addView(actions)
 
         val confirm = LinearLayout(this).apply {
@@ -262,7 +291,7 @@ class RayAccessibilityService : AccessibilityService() {
         root.addView(confirm)
 
         val status = TextView(this).apply {
-            text = "พร้อมรับคำสั่ง · หน้าจอจะถูกอ่านเมื่อคุณสั่งเท่านั้น"
+            text = if (isScreenMonitoringEnabled()) "พร้อมรับคำสั่ง · เปิดติดตามข้อความบนหน้าจออยู่" else "พร้อมรับคำสั่ง · ติดตามหน้าจอปิดอยู่"
             textSize = 12f
             setTextColor(0xFFD5D9E4.toInt())
             setPadding(0, dp(8), 0, 0)
@@ -298,13 +327,13 @@ class RayAccessibilityService : AccessibilityService() {
         }
 
     private fun hidePanel() {
-        stopVoiceRecognition()
         removeOverlay(panel)
         panel = null
         statusView = null
         inputView = null
         confirmArea = null
         confirmText = null
+        screenToggleButton = null
     }
 
     private fun removeOverlay(view: View?) {
@@ -313,6 +342,102 @@ class RayAccessibilityService : AccessibilityService() {
 
     private fun setStatus(message: String) {
         statusView?.text = message
+        if (message.isNotBlank()) {
+            sendBroadcast(
+                RayControlContract.intent(this, RayControlContract.ACTION_RESULT)
+                    .putExtra(RayControlContract.EXTRA_TEXT, message)
+            )
+        }
+    }
+
+    private fun registerControlReceiver() {
+        if (controlReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    RayControlContract.ACTION_COMMAND -> {
+                        val command = intent.getStringExtra(RayControlContract.EXTRA_TEXT).orEmpty()
+                        val source = intent.getStringExtra(RayControlContract.EXTRA_SOURCE).orEmpty()
+                        if (command.isBlank()) return
+                        if (source == "voice" && panel == null) showPanel()
+                        if (!processCommand(command)) {
+                            setStatus("ยังไม่เข้าใจคำสั่งนี้: \"$command\" · ลองเปิดแอป อ่านหน้าจอ แตะ พิมพ์ หรือเลื่อน")
+                        }
+                    }
+                    RayControlContract.ACTION_SCREEN_MONITORING_STATUS -> {
+                        val enabled = intent.getBooleanExtra(RayControlContract.EXTRA_ENABLED, false)
+                        if (enabled) scheduleScreenRead(force = true) else {
+                            screenHandler.removeCallbacks(screenReadRunnable)
+                            screenReadPending = false
+                        }
+                        updatePanelMonitoringLabel()
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(RayControlContract.ACTION_COMMAND)
+            addAction(RayControlContract.ACTION_SCREEN_MONITORING_STATUS)
+        }
+        ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        controlReceiver = receiver
+    }
+
+    private fun isScreenMonitoringEnabled(): Boolean =
+        getSharedPreferences(RayControlContract.PREFS, MODE_PRIVATE)
+            .getBoolean(RayControlContract.KEY_SCREEN_MONITORING, false)
+
+    private fun setScreenMonitoringEnabled(enabled: Boolean) {
+        getSharedPreferences(RayControlContract.PREFS, MODE_PRIVATE)
+            .edit().putBoolean(RayControlContract.KEY_SCREEN_MONITORING, enabled).apply()
+        if (enabled) {
+            setStatus("เปิดอ่านข้อความบนหน้าจออัตโนมัติแล้ว · ปิดได้ทุกเมื่อจาก RAY")
+            scheduleScreenRead(force = true)
+        } else {
+            screenHandler.removeCallbacks(screenReadRunnable)
+            screenReadPending = false
+            setStatus("หยุดติดตามหน้าจอแล้ว")
+        }
+        updatePanelMonitoringLabel()
+        sendBroadcast(
+            RayControlContract.intent(this, RayControlContract.ACTION_SCREEN_MONITORING_STATUS)
+                .putExtra(RayControlContract.EXTRA_ENABLED, enabled)
+        )
+    }
+
+    private fun updatePanelMonitoringLabel() {
+        screenToggleButton?.text = if (isScreenMonitoringEnabled()) "หยุดอ่านจอ" else "อ่านจอตลอด"
+    }
+
+    private fun scheduleScreenRead(force: Boolean = false) {
+        if (!isScreenMonitoringEnabled() || screenReadPending) return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastScreenReadAt < 900L) return
+        screenReadPending = true
+        screenHandler.postDelayed(screenReadRunnable, 300L)
+    }
+
+    private fun captureScreenContext() {
+        if (!isScreenMonitoringEnabled()) return
+        lastScreenReadAt = SystemClock.elapsedRealtime()
+        val contextText = readVisibleText()
+        if (contextText.startsWith("ยังอ่านหน้าจอไม่ได้") ||
+            contextText.startsWith("ไม่พบข้อความ") ||
+            contextText == "กำลังอยู่ในหน้า RAY AI"
+        ) return
+
+        val prefs = getSharedPreferences(RayControlContract.PREFS, MODE_PRIVATE)
+        val previous = prefs.getString(RayControlContract.KEY_LAST_SCREEN_TEXT, null)
+        if (contextText != previous) {
+            prefs.edit()
+                .putString(RayControlContract.KEY_LAST_SCREEN_TEXT, contextText)
+                .putLong(RayControlContract.KEY_LAST_SCREEN_AT, System.currentTimeMillis())
+                .apply()
+            sendBroadcast(
+                RayControlContract.intent(this, RayControlContract.ACTION_SCREEN_CONTEXT)
+                    .putExtra(RayControlContract.EXTRA_TEXT, contextText)
+            )
+        }
     }
 
     private fun runInputCommand() {
@@ -321,73 +446,101 @@ class RayAccessibilityService : AccessibilityService() {
             setStatus("พิมพ์คำสั่งก่อน")
             return
         }
-        processCommand(command)
+        if (!processCommand(command)) setStatus("คำสั่งนี้ยังไม่รองรับในรุ่นนี้")
     }
 
-    private fun processCommand(command: String) {
-        val lower = command.lowercase(Locale.ROOT)
-        val openTarget = afterPrefix(command, listOf("เปิดแอป", "เปิด", "open app", "open"))
-        when {
-            lower in listOf("อ่านหน้าจอ", "อ่านข้อความบนหน้าจอ", "อ่านข้อความหน้าจอ", "read screen") -> {
-                setStatus(readVisibleText())
+    private fun processCommand(command: String): Boolean {
+        return when (val parsed = RayCommandParser.parse(command)) {
+            is RayDeviceCommand.OpenApp -> {
+                openApp(parsed.name)
+                true
             }
-            openTarget != null -> openApp(openTarget)
-            afterPrefix(command, listOf("กด", "แตะ", "คลิก", "tap", "click")) != null -> {
-                val target = afterPrefix(command, listOf("กด", "แตะ", "คลิก", "tap", "click")).orEmpty()
-                if (target.isBlank()) {
-                    setStatus("ระบุข้อความบนปุ่มที่ต้องการแตะ")
-                } else if (isSensitiveTarget(target)) {
-                    setStatus("RAY จะไม่แตะปุ่มส่งข้อความ จ่ายเงิน ซื้อ ลบ หรือเปลี่ยนความปลอดภัย ให้คุณตรวจและทำขั้นตอนนี้เอง")
-                } else {
-                    pending = PendingAction.Tap(target)
-                    askForConfirmation("กำลังจะค้นหาปุ่ม “$target” บนแอปที่เปิดอยู่")
-                }
+            is RayDeviceCommand.CloseCurrent -> {
+                val ok = performGlobalAction(GLOBAL_ACTION_HOME)
+                setStatus(
+                    if (ok) {
+                        if (parsed.target.isNullOrBlank()) "ออกจากหน้าปัจจุบันแล้ว · Android ไม่อนุญาตให้บังคับปิดโปรเซสของแอปอื่น"
+                        else "ออกจากหน้าแอปแล้ว · Android ไม่อนุญาตให้บังคับปิดแอปอื่น"
+                    } else "Android ไม่รับคำสั่งกลับหน้าหลัก"
+                )
+                true
             }
-            afterPrefix(command, listOf("พิมพ์", "ใส่ข้อความ", "type")) != null -> {
-                val value = afterPrefix(command, listOf("พิมพ์", "ใส่ข้อความ", "type")).orEmpty()
-                if (value.isBlank()) {
-                    setStatus("ระบุข้อความที่ต้องการพิมพ์")
-                } else {
-                    pending = PendingAction.Type(value)
-                    askForConfirmation("กำลังจะพิมพ์ข้อความนี้ลงในช่องที่กำลังเลือกอยู่")
-                }
-            }
-            lower in listOf("เลื่อนลง", "scroll down") -> setStatus(scrollScreen(forward = true))
-            lower in listOf("เลื่อนขึ้น", "scroll up") -> setStatus(scrollScreen(forward = false))
-            lower in listOf("ย้อนกลับ", "กลับ", "back") -> {
+            RayDeviceCommand.Back -> {
                 val ok = performGlobalAction(GLOBAL_ACTION_BACK)
                 setStatus(if (ok) "ย้อนกลับแล้ว" else "Android ไม่รับคำสั่งย้อนกลับ")
+                true
             }
-            lower in listOf("หน้าหลัก", "กลับหน้าหลัก", "home") -> {
+            RayDeviceCommand.Home -> {
                 val ok = performGlobalAction(GLOBAL_ACTION_HOME)
                 setStatus(if (ok) "กลับหน้าหลักแล้ว" else "Android ไม่รับคำสั่งหน้าหลัก")
+                true
             }
-            lower in listOf("หยุด", "stop") -> {
+            RayDeviceCommand.ReadScreen -> {
+                setStatus(readVisibleText())
+                true
+            }
+            RayDeviceCommand.StartScreenMonitoring -> {
+                setScreenMonitoringEnabled(true)
+                true
+            }
+            RayDeviceCommand.StopScreenMonitoring -> {
+                setScreenMonitoringEnabled(false)
+                true
+            }
+            RayDeviceCommand.ScrollDown -> {
+                setStatus(scrollScreen(forward = true))
+                true
+            }
+            RayDeviceCommand.ScrollUp -> {
+                setStatus(scrollScreen(forward = false))
+                true
+            }
+            is RayDeviceCommand.Tap -> {
+                if (isSensitiveTarget(parsed.target)) {
+                    setStatus("RAY บล็อกการแตะปุ่มที่เกี่ยวกับการจ่ายเงิน ซื้อ โอน ลบ หรือความปลอดภัยของบัญชี")
+                } else {
+                    pending = PendingAction.Tap(parsed.target)
+                    val warning = if (isExternalCommitTarget(parsed.target)) {
+                        "กำลังจะกด “${parsed.target}” ซึ่งอาจส่งหรือเผยแพร่ข้อมูล โปรดตรวจข้อความและไฟล์ก่อนยืนยัน"
+                    } else {
+                        "กำลังจะค้นหาและแตะ “${parsed.target}” บนแอปที่เปิดอยู่"
+                    }
+                    askForConfirmation(warning)
+                }
+                true
+            }
+            is RayDeviceCommand.Type -> {
+                if (parsed.text.isBlank()) {
+                    setStatus("ระบุข้อความที่ต้องการพิมพ์")
+                } else {
+                    pending = PendingAction.Type(parsed.text)
+                    askForConfirmation("กำลังจะพิมพ์ข้อความนี้ลงในช่องที่กำลังเลือกอยู่")
+                }
+                true
+            }
+            RayDeviceCommand.Stop -> {
                 cancelPending()
-                hidePanel()
+                setStatus("ยกเลิกรายการที่รออยู่แล้ว")
+                true
             }
-            else -> setStatus("คำสั่งที่รองรับ: เปิดแอป, อ่านหน้าจอ, แตะข้อความ, พิมพ์ข้อความ, เลื่อนขึ้น/ลง, ย้อนกลับ")
+            null -> false
         }
-    }
-
-    private fun afterPrefix(value: String, prefixes: List<String>): String? {
-        for (prefix in prefixes) {
-            if (value.startsWith("$prefix ", ignoreCase = true)) {
-                return value.substring(prefix.length).trim()
-            }
-        }
-        return null
     }
 
     private fun isSensitiveTarget(value: String): Boolean {
         val text = value.lowercase(Locale.ROOT)
         val blocked = listOf(
-            "ส่ง", "send", "submit", "จ่าย", "ชำระ", "pay", "ซื้อ", "buy",
-            "purchase", "โอน", "transfer", "ลบ", "delete", "remove",
-            "ยืนยัน", "confirm", "สมัคร", "sign up", "security", "รหัสผ่าน",
-            "password", "otp", "pin"
+            "จ่าย", "ชำระ", "pay", "ซื้อ", "buy", "purchase", "โอน", "transfer",
+            "ลบ", "delete", "remove", "รหัสผ่าน", "password", "otp", "pin",
+            "เปลี่ยนรหัส", "security", "ความปลอดภัย", "บัญชีผู้ใช้"
         )
         return blocked.any { text.contains(it) }
+    }
+
+    private fun isExternalCommitTarget(value: String): Boolean {
+        val text = value.lowercase(Locale.ROOT)
+        return listOf("ส่ง", "send", "submit", "โพสต์", "post", "แชร์", "share", "เผยแพร่", "publish")
+            .any { text.contains(it) }
     }
 
     private fun openApp(query: String) {
@@ -481,6 +634,7 @@ class RayAccessibilityService : AccessibilityService() {
 
     private fun readVisibleText(): String {
         val root = activeAppRoot() ?: return "ยังอ่านหน้าจอไม่ได้ ลองเปิดแอปที่ต้องการก่อน"
+        if (root.packageName?.toString() == packageName) return "กำลังอยู่ในหน้า RAY AI"
         val items = LinkedHashSet<String>()
         visibleNodes(root).forEach { node ->
             if (!node.isVisibleToUser || node.isPassword) return@forEach
@@ -553,53 +707,4 @@ class RayAccessibilityService : AccessibilityService() {
         } else "แอปไม่รับคำสั่งเลื่อนหน้าจอ"
     }
 
-    private fun startVoiceInput() {
-        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            setStatus("ยังไม่ได้อนุญาตไมโครโฟน กลับไปหน้า Chat ของ RAY แล้วกดไมโครโฟนเพื่อขอสิทธิ์")
-            return
-        }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            setStatus("เครื่องนี้ไม่มีบริการรู้จำเสียง")
-            return
-        }
-        stopVoiceRecognition()
-        val speech = SpeechRecognizer.createSpeechRecognizer(this)
-        recognizer = speech
-        speech.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { setStatus("กำลังฟังคำสั่ง พูดได้เลย") }
-            override fun onBeginningOfSpeech() { setStatus("กำลังรับเสียง") }
-            override fun onRmsChanged(rmsdB: Float) = Unit
-            override fun onBufferReceived(buffer: ByteArray?) = Unit
-            override fun onEndOfSpeech() { setStatus("กำลังแปลงเสียงเป็นข้อความ") }
-            override fun onError(error: Int) { setStatus("รับเสียงไม่สำเร็จ ลองกดไมค์ใหม่"); stopVoiceRecognition() }
-            override fun onResults(results: Bundle?) {
-                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull().orEmpty()
-                inputView?.setText(spoken)
-                inputView?.setSelection(spoken.length)
-                setStatus(if (spoken.isBlank()) "ไม่พบคำพูด" else "ได้ข้อความแล้ว ตรวจสอบก่อนกดส่ง")
-                stopVoiceRecognition()
-            }
-            override fun onPartialResults(partialResults: Bundle?) = Unit
-            override fun onEvent(eventType: Int, params: Bundle?) = Unit
-        })
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "th-TH")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "พูดคำสั่งให้ RAY AI")
-        }
-        runCatching { speech.startListening(intent) }
-            .onFailure {
-                setStatus("เริ่มรับเสียงไม่ได้ ตรวจสอบสิทธิ์ไมโครโฟน")
-                stopVoiceRecognition()
-            }
-    }
-
-    private fun stopVoiceRecognition() {
-        recognizer?.let { speech ->
-            runCatching { speech.cancel() }
-            runCatching { speech.destroy() }
-        }
-        recognizer = null
-    }
 }

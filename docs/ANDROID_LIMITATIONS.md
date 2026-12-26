@@ -1,14 +1,18 @@
-# Android capability and privacy boundaries
+# Android platform limitations
 
-RAY AI must work within Android's permission model. It must not hide microphone or screen-capture activity.
+RAY AI must work within Android's permission model. It must not hide microphone or screen-reading activity.
 
-## Microphone and wake phrase
+## Continuous microphone listening
 
-The first build starts speech recognition only after the user taps the microphone button and grants RECORD_AUDIO. It does not keep a background microphone service running. Android versions impose restrictions on microphone foreground services and background starts; vendor battery management may add further limits. A wake phrase is a separate feature requiring a visible, user-controlled design and device testing.
+The app starts a microphone foreground service only after the user grants RECORD_AUDIO and enables the switch while the RAY activity is visible. The service shows an ongoing notification with a stop action. Android 12+ restricts background foreground-service starts; newer Android versions also validate the microphone foreground-service type and while-in-use permission. Vendor battery management may still stop the service.
 
-## Speech recognition
+RAY uses repeated SpeechRecognizer sessions, not a dedicated always-on wake phrase detector. Recognition availability, Thai support, offline support and network use depend on the installed recognition service. The app prefers on-device recognition when Android reports it available but does not promise that every phone has an offline Thai model.
 
-SpeechRecognizer uses the recognition service available on the device. Recognition language availability, offline capability, and network use depend on that service and installed language packs. The app must not promise fully offline recognition until verified on each target device.
+## Automatic screen text monitoring
+
+The automatic screen mode listens to Accessibility events and reads visible accessibility nodes at a throttled rate. It captures only text exposed by the active app and skips nodes marked as password fields. Captured text remains local. This is not pixel-level OCR, screenshot understanding or visual object recognition. Games and apps that draw controls in a canvas may not expose accessible labels.
+
+A separate screenshot/vision pipeline is required to identify arbitrary icons, game objects or selected regions of an image.
 
 ## Text to speech
 
@@ -16,16 +20,8 @@ TextToSpeech uses the system engine and installed voice data. Language support a
 
 ## Accessibility and other apps
 
-An AccessibilityService can only be added for a clearly described user-facing accessibility or automation purpose and requires the user to enable it in Android settings. It is not a universal permission bypass and must not be used for hidden monitoring.
+An AccessibilityService requires the user to enable it in Android settings. It is not a universal permission bypass. Some apps hide controls or block accessibility actions. RAY cannot guarantee control of every app.
 
-## Screen capture and other apps' audio
+## External and destructive actions
 
-MediaProjection requires explicit user consent and can be stopped by the system or user. Other apps may disallow playback capture. RAY must fall back gracefully and never claim that blocked audio or screens were captured.
-
-## Network and freshness
-
-The initial app does not request INTERNET permission and does not fetch current news or web pages. Fresh online information cannot be retrieved offline. Any future network provider must disclose what data is sent and ask before transmitting private conversation or memory content.
-
-## Destructive or external actions
-
-Sending messages, submitting forms, deleting user data, payments, purchases, or sharing files must require a clear confirmation step. Every action must have a visible result and a way to cancel where possible.
+Payments, purchases, transfers, deletion and account-security changes are blocked. Sending or publishing content requires an explicit confirmation. The app must provide visible results and a way to stop.

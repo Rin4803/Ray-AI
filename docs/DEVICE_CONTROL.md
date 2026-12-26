@@ -1,36 +1,37 @@
-# RAY AI — Android app control
+# RAY AI — Voice and Android app control
 
-## First control milestone
+## Continuous voice mode
 
-RAY uses Android's user-enabled AccessibilityService to provide a visible floating control panel. It does not require root or Shizuku for this first milestone.
+- The user turns continuous listening on from the visible RAY app.
+- RAY starts a microphone foreground service with an ongoing notification and a **Stop listening** action.
+- Android's SpeechRecognizer handles one utterance at a time; RAY starts another recognition session after each result or timeout.
+- On-device recognition is preferred when Android reports it available. Otherwise the installed recognition service is used and may require network access.
+- This is a visible, user-started continuous speech session, not a hidden wake-word detector. Android or the phone vendor may still stop the service. It may use battery and data.
+- The microphone permission must be granted and the service should be started while the RAY activity is visible.
 
-The user must enable **RAY AI - ควบคุมแอป** manually in Android Accessibility Settings. When enabled, a visible RAY bubble appears. The panel currently supports:
+## Automatic screen text monitoring
 
-- Open a uniquely matched installed app by its launcher label.
-- Read visible text from the foreground application only after a direct command.
-- Tap a visible text label after an explicit confirmation.
-- Type into the currently focused, non-password text field after an explicit confirmation.
-- Scroll the active app up or down, and use Android Back or Home.
-- Dictate a command from the floating panel when Android microphone permission and a speech-recognition service are available.
+- The user explicitly enables **ติดตามข้อความบนหน้าจออัตโนมัติ**.
+- Accessibility events schedule throttled reads of the foreground app's accessibility node tree.
+- Only text and content descriptions exposed by the app are captured; password nodes are skipped.
+- The text stays in app-private storage. No screenshots or screen text are uploaded by this feature.
+- Games that draw UI in a canvas, protected windows, and apps that hide accessibility nodes may expose little or no text. This feature is not OCR or visual object recognition.
 
-## Privacy and guardrails
+## Commands supported in this milestone
 
-- Accessibility events are not used to collect screen text. Screen content is read only after the user's explicit **read screen** command.
-- Screen text stays in the local process; this milestone does not send it to a network model.
-- The service does not inspect password fields or type into fields identified as passwords, passcodes, OTPs or verification codes.
-- Taps on labels associated with sending, submitting, deleting, paying, purchasing, transferring, account confirmation or security changes are blocked. The user performs those steps manually.
-- Tap and type actions show a confirmation in the floating panel before execution.
-- The floating control stays visible while enabled; the user can close the panel and disable the service in Android settings at any time.
-- The current command engine recognizes a small set of explicit Thai/English commands. It is not yet a general-purpose language model or an unrestricted agent.
+Examples:
+- Open/switch to an installed app: `เปิด YouTube`, `เข้า YouTube`, `เปลี่ยนไป YouTube`, `สลับเข้า YouTube`.
+- Leave a screen / navigate: `ออกจากเกม`, `กลับหน้าหลัก`, `ย้อนกลับ`.
+- Read and monitor screen text: `อ่านหน้าจอ`, `อ่านหน้าจอตลอด`, `หยุดอ่านหน้าจอ`.
+- Scroll: `เลื่อนขึ้น`, `เลื่อนลง`.
+- Tap a visible label or type into the focused field: `แตะ ค้นหา`, `พิมพ์ สวัสดี`.
 
-## Platform notes
+The command parser is a limited Thai/English phrase recognizer, not a general-purpose AI planner. Multi-step game navigation, visual object recognition, posting media and file sharing need additional vision, planning and app-specific integrations.
 
-Android AccessibilityService can inspect interactive window content and perform selected node actions. App UI structures vary; some apps hide their controls or block accessibility actions, and this module cannot guarantee control of every app. Some screens may not expose readable labels.
+## Safety and privacy
 
-Shizuku/virtual-display control and Freefall-style screen streaming are not included in this milestone. They need separate security, compatibility, privacy and battery testing.
-
-## References
-
-- OpenPhoneUse (MIT): https://github.com/joungminsung/OpenPhoneUse
-- Freefall (MIT): https://github.com/colonelpanic8/freefall
-- Android AccessibilityService API: https://developer.android.com/reference/android/accessibilityservice/AccessibilityService
+- The floating RAY control remains visible while Accessibility is enabled.
+- Screen monitoring and continuous listening are off by default and can be stopped.
+- Passwords and OTP fields are not read or typed. Payment, purchase, transfer, delete and account-security actions are blocked.
+- Taps that may send, post, share or publish show a confirmation before execution.
+- The service does not force-stop other apps.
