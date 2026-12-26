@@ -14,6 +14,7 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.ThinkingConfig
 import com.rayxe.rayai.data.ChatMessage
 import java.io.File
 import java.io.FileInputStream
@@ -367,7 +368,8 @@ class LocalAiBrain(context: Context) : AutoCloseable {
                     candidate = Engine(
                         EngineConfig(
                             modelPath = modelFile.absolutePath,
-                            backend = Backend.CPU(),
+                            backend = Backend.CPU(threadCount = 4),
+                            maxNumTokens = MODEL_CONTEXT_TOKENS,
                             cacheDir = app.cacheDir.absolutePath
                         )
                     )
@@ -385,7 +387,9 @@ class LocalAiBrain(context: Context) : AutoCloseable {
                     val conversationConfig = ConversationConfig(
                         systemInstruction = Contents.of(buildSystemInstruction(memories)),
                         initialMessages = initialMessages,
-                        samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.7)
+                        samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.65),
+                        thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0),
+                        maxOutputToken = DEFAULT_MAX_OUTPUT_TOKENS
                     )
                     val loadedConversation = candidate.createConversation(conversationConfig)
                     engine = candidate
@@ -421,6 +425,7 @@ class LocalAiBrain(context: Context) : AutoCloseable {
         text: String,
         screenContext: String = "",
         currentMemories: List<String> = emptyList(),
+        onProgress: (String) -> Unit = {},
         onComplete: (Result<String>) -> Unit
     ) {
         if (closed) return
@@ -451,11 +456,30 @@ class LocalAiBrain(context: Context) : AutoCloseable {
                             "\n\nคำถามหรือคำสั่งของผู้ใช้:\n" + boundedQuestion
                     }
                     val response = StringBuilder()
-                    activeConversation.sendMessageAsync(prompt).collect { chunk ->
+                    val outputLimit = if (text.startsWith("RAY_AGENT_CONTINUE")) {
+                        AGENT_MAX_OUTPUT_TOKENS
+                    } else {
+                        DEFAULT_MAX_OUTPUT_TOKENS
+                    }
+                    var chunkCount = 0
+                    activeConversation.sendMessageAsync(
+                        prompt,
+                        extraContext = mapOf("enable_thinking" to false),
+                        maxOutputToken = outputLimit,
+                        thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0)
+                    ).collect { chunk ->
                         response.append(chunk.toString())
+                        chunkCount += 1
+                        if (chunkCount % STREAM_UPDATE_EVERY_CHUNKS == 0) {
+                            val partial = response.toString()
+                            handler.post { onProgress(partial) }
+                        }
                     }
                     val answer = removePrivateReasoning(response.toString()).trim()
-                    handler.post { onComplete(Result.success(answer)) }
+                    handler.post {
+                        if (answer.isNotBlank()) onProgress(answer)
+                        onComplete(Result.success(answer))
+                    }
                     mutableState.update {
                         it.copy(busy = false, status = "สมอง AI พร้อมใช้งานแบบออฟไลน์", error = null)
                     }
@@ -578,11 +602,15 @@ class LocalAiBrain(context: Context) : AutoCloseable {
         const val MODEL_SIZE_BYTES = 613_722_264L
         const val MODEL_SHA256 = "c5f39b4191926786c3e6668b62af4d6eb15248dfc7a5348252a9b406f33f2108"
         private const val POLL_INTERVAL_MS = 1000L
-        private const val MAX_HISTORY_MESSAGES = 8
-        private const val MAX_HISTORY_MESSAGE_CHARS = 700
+        private const val MAX_HISTORY_MESSAGES = 4
+        private const val MAX_HISTORY_MESSAGE_CHARS = 420
         private const val MAX_SCREEN_CONTEXT_CHARS = 900
-        private const val MAX_MEMORY_ITEMS = 8
-        private const val MAX_MEMORY_CHARS = 180
-        private const val MAX_USER_MESSAGE_CHARS = 1800
+        private const val MAX_MEMORY_ITEMS = 6
+        private const val MAX_MEMORY_CHARS = 160
+        private const val MAX_USER_MESSAGE_CHARS = 1400
+        private const val MODEL_CONTEXT_TOKENS = 2048
+        private const val DEFAULT_MAX_OUTPUT_TOKENS = 320
+        private const val AGENT_MAX_OUTPUT_TOKENS = 160
+        private const val STREAM_UPDATE_EVERY_CHUNKS = 2
     }
 }

@@ -119,6 +119,7 @@ fun RayApp() {
         mutableStateOf(if (voiceListeningEnabled) "กำลังฟังต่อเนื่อง" else "ไมโครโฟนปิดอยู่")
     }
     var speechOutputStatus by remember { mutableStateOf("กำลังเตรียมระบบเสียง...") }
+    var autoLoadRequested by remember { mutableStateOf(false) }
     val speechOutput = remember { SpeechOutput(context) { speechOutputStatus = it } }
 
     DisposableEffect(Unit) {
@@ -126,6 +127,27 @@ fun RayApp() {
             speechOutput.close()
             brain.close()
         }
+    }
+
+    LaunchedEffect(
+        brainState.modelAvailable,
+        brainState.loading,
+        brainState.ready,
+        brainState.verifying,
+        brainState.downloading
+    ) {
+        if (
+            brainState.modelAvailable &&
+            !brainState.loading &&
+            !brainState.ready &&
+            !brainState.verifying &&
+            !brainState.downloading &&
+            !autoLoadRequested
+        ) {
+            autoLoadRequested = true
+            brain.loadModel(messages.toList(), memories.map { it.text })
+        }
+        if (!brainState.modelAvailable) autoLoadRequested = false
     }
 
     val microphonePermission = rememberLauncherForActivityResult(
@@ -278,7 +300,27 @@ fun RayApp() {
                     .putExtra(RayControlContract.EXTRA_SOURCE, "chat")
             )
         } else if (brainState.ready) {
-            brain.sendMessage(text, latestScreenContext, memories.map { it.text }) { result ->
+            val placeholder = ChatMessage("assistant", "กำลังตอบ...")
+            messages.add(placeholder)
+            brain.sendMessage(
+                text,
+                latestScreenContext,
+                memories.map { it.text },
+                onProgress = { partial ->
+                    val visible = partial.trimStart()
+                    if (
+                        visible.isNotBlank() &&
+                        !visible.startsWith("<RAY_") &&
+                        !visible.contains("<think>", ignoreCase = true)
+                    ) {
+                        val index = messages.indexOfLast { it.createdAt == placeholder.createdAt }
+                        if (index >= 0) messages[index] = placeholder.copy(content = partial)
+                    }
+                }
+            ) { result ->
+                val placeholderIndex = messages.indexOfLast { it.createdAt == placeholder.createdAt }
+                if (placeholderIndex >= 0) messages.removeAt(placeholderIndex)
+                store.saveMessages(messages.toList())
                 result.onSuccess(::handleBrainReply)
                 result.onFailure { error ->
                     val answer = "สมอง AI ตอบไม่สำเร็จ: " + (error.message ?: "ข้อผิดพลาดที่ไม่ทราบสาเหตุ")
@@ -286,6 +328,9 @@ fun RayApp() {
                     speakAssistantReply(answer)
                 }
             }
+        } else if (brainState.modelAvailable || brainState.loading || brainState.verifying) {
+            val answer = "กำลังเตรียมสมอง AI ในเครื่อง กรุณารอให้สถานะเปลี่ยนเป็นพร้อมใช้งานแล้วส่งคำถามอีกครั้ง"
+            appendMessage(ChatMessage("assistant", answer))
         } else {
             val answer = engine.reply(text, memories.size)
             appendMessage(ChatMessage("assistant", answer))
@@ -295,10 +340,12 @@ fun RayApp() {
     }
 
     fun loadLocalAi() {
+        autoLoadRequested = true
         brain.loadModel(messages.toList(), memories.map { it.text })
     }
 
     fun deleteLocalAi() {
+        autoLoadRequested = false
         brain.deleteModel()
     }
 
@@ -746,7 +793,7 @@ private fun SettingsScreen(
             ) {
                 Text("สมอง AI ในเครื่อง", fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Qwen3-0.6B · ดาวน์โหลดครั้งแรกประมาณ 614 MB (586 MiB) · หลังติดตั้งแล้วตอบคำถามได้โดยไม่ต้องใช้อินเทอร์เน็ต",
+                    "Qwen3-0.6B · ดาวน์โหลดครั้งแรกประมาณ 614 MB · ปิดโหมดคิดยาวสำหรับการตอบทั่วไปและจำกัดความยาวคำตอบเพื่อให้ตอบเร็วขึ้น · ใช้งานออฟไลน์ได้",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(localAiState.status, color = MaterialTheme.colorScheme.secondary)
@@ -781,9 +828,11 @@ private fun SettingsScreen(
                     }
                     else -> {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Button(onClick = onDownloadLocalAi) { Text("ดาวน์โหลดโมเดล AI ผ่าน Wi-Fi") }
-                            TextButton(onClick = { showMobileDownloadDialog = true }) {
-                                Text("ใช้ข้อมูลมือถือแทน (ประมาณ 614 MB)")
+                            Button(onClick = { showMobileDownloadDialog = true }) {
+                                Text("ดาวน์โหลดผ่านเครือข่ายที่ใช้อยู่")
+                            }
+                            TextButton(onClick = onDownloadLocalAi) {
+                                Text("จำกัดการดาวน์โหลดไว้เฉพาะ Wi-Fi")
                             }
                         }
                     }
@@ -849,17 +898,17 @@ private fun SettingsScreen(
     if (showMobileDownloadDialog) {
         AlertDialog(
             onDismissRequest = { showMobileDownloadDialog = false },
-            title = { Text("ดาวน์โหลดผ่านข้อมูลมือถือ?") },
+            title = { Text("ดาวน์โหลดผ่านเครือข่ายปัจจุบัน?") },
             text = {
                 Text(
-                    "ไฟล์โมเดลมีขนาดประมาณ 614 MB การดาวน์โหลดอาจใช้แพ็กเกจอินเทอร์เน็ตจำนวนมากหรือมีค่าใช้จ่ายตามเครือข่าย หากยังไม่แน่ใจให้เลือก Wi-Fi แทน"
+                    "ไฟล์โมเดลมีขนาดประมาณ 614 MB หากกำลังใช้ข้อมูลมือถือจะใช้ดาต้าปริมาณมากและอาจมีค่าใช้จ่าย ยืนยันเพื่ออนุญาตให้ RAY ดาวน์โหลดผ่าน Wi-Fi หรือข้อมูลมือถือที่เชื่อมต่ออยู่"
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     showMobileDownloadDialog = false
                     onDownloadLocalAiMobile()
-                }) { Text("ยืนยันใช้ข้อมูลมือถือ") }
+                }) { Text("ยืนยันใช้เครือข่ายปัจจุบัน") }
             },
             dismissButton = {
                 TextButton(onClick = { showMobileDownloadDialog = false }) { Text("ยกเลิก") }
