@@ -376,8 +376,8 @@ class RayAccessibilityService : AccessibilityService() {
             setOnClickListener { action() }
         }
 
-    private fun hidePanel() {
-        if (activePlan != null || pending != null) abortActivePlan("หยุดแผนงานแล้ว")
+    private fun hidePanel(cancelTask: Boolean = true) {
+        if (cancelTask && (activePlan != null || pending != null)) abortActivePlan("หยุดแผนงานแล้ว")
         removeOverlay(panel)
         panel = null
         statusView = null
@@ -513,7 +513,6 @@ class RayAccessibilityService : AccessibilityService() {
                     RayControlContract.ACTION_PLAN -> {
                         val goal = intent.getStringExtra(RayControlContract.EXTRA_GOAL).orEmpty()
                         val commands = intent.getStringArrayListExtra(RayControlContract.EXTRA_COMMANDS)?.toList().orEmpty()
-                        if (panel == null) showPanel()
                         startPlan(goal, commands)
                     }
                     RayControlContract.ACTION_COMMAND -> {
@@ -532,7 +531,6 @@ class RayAccessibilityService : AccessibilityService() {
                         if (activePlan != null) {
                             abortActivePlan("หยุดแผนเดิม เพราะได้รับคำสั่งใหม่")
                         }
-                        if (panel == null) showPanel()
                         if (!processCommand(command)) {
                             setStatus("ยังไม่เข้าใจคำสั่งนี้: \"$command\" · ลองเปิดแอป อ่านหน้าจอ แตะ พิมพ์ หรือเลื่อน")
                         }
@@ -1069,47 +1067,121 @@ class RayAccessibilityService : AccessibilityService() {
             .any { text.contains(it) }
     }
 
+    private data class LauncherCandidate(
+        val packageName: String,
+        val activityName: String,
+        val label: String
+    )
+
+    private fun normalizeAppToken(value: String): String =
+        value.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]"), "")
+
+    private fun aliasesForAppQuery(query: String): Set<String> {
+        val normalized = normalizeAppToken(query)
+        return when (normalized) {
+            "tiktok", "ติ๊กต็อก", "ติ๊กต๊อก", "ติ๊กตอก" -> setOf(
+                "tiktok", "tiktoklite", "ติ๊กต็อก", "ติ๊กต๊อก", "ติ๊กตอก",
+                "com.zhiliaoapp.musically", "com.zhiliaoapp.musically.go", "com.ss.android.ugc.trill"
+            )
+            "youtube", "ยูทูบ", "ยูทูป" -> setOf("youtube", "ยูทูบ", "ยูทูป")
+            "instagram", "ไอจี", "อินสตาแกรม" -> setOf("instagram", "ไอจี", "อินสตาแกรม")
+            "facebook", "เฟซบุ๊ก", "เฟสบุ๊ค" -> setOf("facebook", "เฟซบุ๊ก", "เฟสบุ๊ค")
+            else -> setOf(normalized)
+        }
+    }
+
     private fun openApp(query: String) {
+        val requested = normalizeAppToken(query)
+        if (requested.isBlank()) {
+            setStatus("ระบุชื่อแอปที่ต้องการเปิด")
+            return
+        }
+
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val matches = try {
-            packageManager.queryIntentActivities(launcherIntent, PackageManager.MATCH_DEFAULT_ONLY)
-                .map { info ->
-                    info.activityInfo.packageName to info.loadLabel(packageManager).toString()
+            packageManager.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
+                .mapNotNull { info ->
+                    val activity = info.activityInfo ?: return@mapNotNull null
+                    if (!activity.enabled || !activity.exported) return@mapNotNull null
+                    LauncherCandidate(
+                        packageName = activity.packageName,
+                        activityName = activity.name,
+                        label = info.loadLabel(packageManager).toString()
+                    )
                 }
-                .distinctBy { it.first }
-        } catch (_: RuntimeException) {
+                .distinctBy { it.packageName }
+        } catch (error: RuntimeException) {
+            setStatus("Android ไม่อนุญาตให้ค้นหารายการแอป: ${error.message ?: "Package visibility"}")
             emptyList()
         }
-        val needle = query.lowercase(Locale.ROOT)
-        val found = matches.filter { (pkg, label) ->
-            label.lowercase(Locale.ROOT).contains(needle) || pkg.lowercase(Locale.ROOT).contains(needle)
+
+        if (matches.isEmpty()) {
+            setStatus("ไม่พบแอปที่เปิดได้ใน Launcher · ตรวจว่าแอปติดตั้งอยู่และไม่ถูกปิดใช้งาน")
+            return
         }
-        val exact = found.filter { it.second.equals(query, ignoreCase = true) }
-        val candidates = if (exact.isNotEmpty()) exact else found
-        if (candidates.size != 1) {
-            val names = candidates.take(5).joinToString(", ") { it.second }
+
+        val aliases = aliasesForAppQuery(query)
+        val ranked = matches.mapNotNull { candidate ->
+            val label = normalizeAppToken(candidate.label)
+            val pkg = candidate.packageName.lowercase(Locale.ROOT)
+            val score = when {
+                label == requested -> 120
+                pkg == query.lowercase(Locale.ROOT) -> 115
+                aliases.contains(label) -> 110
+                aliases.any { alias -> alias.contains(".") && pkg == alias } -> 108
+                label.contains(requested) -> 90
+                requested.contains(label) && label.length >= 3 -> 82
+                aliases.any { alias -> !alias.contains(".") && label.contains(alias) } -> 78
+                pkg.contains(requested) -> 70
+                aliases.any { alias -> alias.contains(".") && pkg.contains(alias) } -> 68
+                else -> 0
+            }
+            if (score > 0) candidate to score else null
+        }.sortedByDescending { it.second }
+
+        if (ranked.isEmpty()) {
+            val nearby = matches
+                .map { it.label }
+                .filter { label ->
+                    val token = normalizeAppToken(label)
+                    token.startsWith(requested.take(3)) || requested.startsWith(token.take(3))
+                }
+                .distinct()
+                .take(6)
+                .joinToString(", ")
             setStatus(
-                if (candidates.isEmpty()) "ไม่พบแอป “$query”"
-                else "พบหลายแอป: $names · พิมพ์ชื่อให้ชัดขึ้น"
+                if (nearby.isBlank()) {
+                    "ไม่พบแอป “$query” ในแอปที่ติดตั้งและเปิดได้ · ตรวจชื่อหรือการติดตั้ง"
+                } else {
+                    "ยังไม่พบชื่อ “$query” · แอปที่ชื่อใกล้เคียง: $nearby"
+                }
             )
             return
         }
-        val packageName = candidates.first().first
-        val launch = packageManager.getLaunchIntentForPackage(packageName)
-        if (launch == null) {
-            setStatus("แอปนี้ไม่มีหน้าสำหรับเปิดโดยตรง")
+
+        val bestScore = ranked.first().second
+        val best = ranked.takeWhile { it.second == bestScore }.map { it.first }
+        if (best.size != 1) {
+            setStatus("พบแอปชื่อใกล้เคียงหลายตัว: " + best.take(5).joinToString(", ") { it.label } + " · ระบุชื่อเต็ม")
             return
         }
+
+        val candidate = best.single()
+        val launch = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .setComponent(ComponentName(candidate.packageName, candidate.activityName))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         try {
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             startActivity(launch)
-            setStatus("กำลังเปิด ${candidates.first().second}")
-        } catch (_: RuntimeException) {
-            setStatus("เปิดแอปนี้ไม่สำเร็จ")
+            setStatus("กำลังเปิด ${candidate.label}")
+            hidePanel(cancelTask = false)
+        } catch (error: RuntimeException) {
+            setStatus("เปิด ${candidate.label} ไม่สำเร็จ: ${error.message ?: "Android ปฏิเสธการเปิดแอป"}")
         }
     }
 
     private fun askForConfirmation(message: String) {
+        if (panel == null) showPanel()
         confirmText?.text = "$message\nกด “ยืนยัน” เมื่อแน่ใจ หรือ “ยกเลิก” เพื่อไม่ทำรายการ"
         confirmArea?.visibility = View.VISIBLE
         setStatus("รอการยืนยันจากคุณ", waitForConfirmation = true)

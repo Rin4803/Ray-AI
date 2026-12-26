@@ -410,7 +410,8 @@ fun RayApp() {
                 voiceListeningEnabled = voiceListeningEnabled,
                 onVoiceListeningChanged = { if (it) startListening() else stopListening() },
                 localAiState = brainState,
-                onDownloadLocalAi = { brain.downloadModel() },
+                onDownloadLocalAi = { brain.downloadModel(allowMetered = false) },
+                onDownloadLocalAiMobile = { brain.downloadModel(allowMetered = true) },
                 onCancelLocalAiDownload = { brain.cancelDownload() },
                 onLoadLocalAi = ::loadLocalAi,
                 onDeleteLocalAi = ::deleteLocalAi,
@@ -623,6 +624,7 @@ private fun SettingsScreen(
     voiceListeningEnabled: Boolean, onVoiceListeningChanged: (Boolean) -> Unit,
     localAiState: LocalAiState,
     onDownloadLocalAi: () -> Unit,
+    onDownloadLocalAiMobile: () -> Unit,
     onCancelLocalAiDownload: () -> Unit,
     onLoadLocalAi: () -> Unit,
     onDeleteLocalAi: () -> Unit,
@@ -634,6 +636,7 @@ private fun SettingsScreen(
 ) {
     var showClearDialog by remember { mutableStateOf(false) }
     var showDeleteModelDialog by remember { mutableStateOf(false) }
+    var showMobileDownloadDialog by remember { mutableStateOf(false) }
     Column(
         modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -668,7 +671,7 @@ private fun SettingsScreen(
             ) {
                 Text("สมอง AI ในเครื่อง", fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Qwen3-0.6B · ดาวน์โหลดครั้งแรกประมาณ 586 MB · หลังติดตั้งแล้วตอบคำถามได้โดยไม่ต้องใช้อินเทอร์เน็ต",
+                    "Qwen3-0.6B · ดาวน์โหลดครั้งแรกประมาณ 614 MB (586 MiB) · หลังติดตั้งแล้วตอบคำถามได้โดยไม่ต้องใช้อินเทอร์เน็ต",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(localAiState.status, color = MaterialTheme.colorScheme.secondary)
@@ -678,7 +681,12 @@ private fun SettingsScreen(
                 when {
                     localAiState.downloading -> {
                         Text("ดาวน์โหลดแล้ว " + localAiState.downloadProgress + "%")
-                        TextButton(onClick = onCancelLocalAiDownload) { Text("ยกเลิกดาวน์โหลด") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = onCancelLocalAiDownload) { Text("ยกเลิกดาวน์โหลด") }
+                            TextButton(onClick = { showMobileDownloadDialog = true }) {
+                                Text("เปลี่ยนเป็นข้อมูลมือถือ")
+                            }
+                        }
                     }
                     localAiState.loading -> {
                         Text("กำลังเตรียมโมเดลใน RAM · อาจใช้เวลาสักครู่")
@@ -694,7 +702,12 @@ private fun SettingsScreen(
                         }
                     }
                     else -> {
-                        Button(onClick = onDownloadLocalAi) { Text("ดาวน์โหลดโมเดล AI ผ่าน Wi-Fi") }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(onClick = onDownloadLocalAi) { Text("ดาวน์โหลดโมเดล AI ผ่าน Wi-Fi") }
+                            TextButton(onClick = { showMobileDownloadDialog = true }) {
+                                Text("ใช้ข้อมูลมือถือแทน (ประมาณ 614 MB)")
+                            }
+                        }
                     }
                 }
             }
@@ -754,6 +767,26 @@ private fun SettingsScreen(
             }
         }
         Button(onClick = { showClearDialog = true }) { Text("ล้างประวัติแชต") }
+    }
+    if (showMobileDownloadDialog) {
+        AlertDialog(
+            onDismissRequest = { showMobileDownloadDialog = false },
+            title = { Text("ดาวน์โหลดผ่านข้อมูลมือถือ?") },
+            text = {
+                Text(
+                    "ไฟล์โมเดลมีขนาดประมาณ 614 MB การดาวน์โหลดอาจใช้แพ็กเกจอินเทอร์เน็ตจำนวนมากหรือมีค่าใช้จ่ายตามเครือข่าย หากยังไม่แน่ใจให้เลือก Wi-Fi แทน"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showMobileDownloadDialog = false
+                    onDownloadLocalAiMobile()
+                }) { Text("ยืนยันใช้ข้อมูลมือถือ") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMobileDownloadDialog = false }) { Text("ยกเลิก") }
+            }
+        )
     }
     if (showDeleteModelDialog) {
         AlertDialog(

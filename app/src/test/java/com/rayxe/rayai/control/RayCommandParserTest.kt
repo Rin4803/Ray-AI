@@ -39,6 +39,18 @@ class RayCommandParserTest {
         assertEquals(RayDeviceCommand.SelectScreenRegion, RayCommandParser.parse("วงส่วนนี้"))
     }
 
+    @Test fun recognizesTikTokRequestsInThaiAndEnglish() {
+        assertEquals(RayDeviceCommand.OpenApp("TikTok"), RayCommandParser.parse("เปิด TikTok"))
+        assertEquals(RayDeviceCommand.OpenApp("ติ๊กต็อก"), RayCommandParser.parse("เข้า ติ๊กต็อก"))
+        assertEquals(RayDeviceCommand.OpenApp("ติ๊กต๊อก"), RayCommandParser.parse("เปิด ติ๊กต๊อก ให้หน่อย"))
+    }
+
+    @Test fun recognizesMoreAppOpenVerbs() {
+        assertEquals(RayDeviceCommand.OpenApp("Instagram"), RayCommandParser.parse("เปลี่ยนเข้า Instagram"))
+        assertEquals(RayDeviceCommand.OpenApp("Roblox"), RayCommandParser.parse("สลับเข้า Roblox"))
+        assertEquals(RayDeviceCommand.OpenApp("Free Fire"), RayCommandParser.parse("ไปที่ Free Fire"))
+    }
+
     @Test fun compoundRequestsAreSentToTheAiPlanner() {
         assertNull(RayCommandParser.parse("เปิด YouTube แล้วค้นหาเพลง"))
         assertNull(RayCommandParser.parse("เปิดเกม จากนั้นเข้าแมพที่ต้องการ"))

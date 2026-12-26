@@ -86,7 +86,7 @@ class LocalAiBrain(context: Context) : AutoCloseable {
         )
     }
 
-    fun downloadModel() {
+    fun downloadModel(allowMetered: Boolean = false) {
         if (closed) return
         if (modelFile.isFile && modelFile.length() >= MIN_MODEL_BYTES) {
             mutableState.update {
@@ -94,27 +94,44 @@ class LocalAiBrain(context: Context) : AutoCloseable {
             }
             return
         }
-        if (mutableState.value.downloading) return
+        val existingId = prefs.getLong(KEY_DOWNLOAD_ID, NO_DOWNLOAD)
+        val existingAllowsMetered = prefs.getBoolean(KEY_ALLOW_METERED, false)
+        if (mutableState.value.downloading) {
+            if (!allowMetered || existingAllowsMetered) return
+            if (existingId != NO_DOWNLOAD) runCatching { downloadManager.remove(existingId) }
+            handler.removeCallbacks(downloadPoll)
+        }
 
         runCatching {
+            if (existingId != NO_DOWNLOAD) runCatching { downloadManager.remove(existingId) }
             if (modelFile.exists() && !modelFile.delete()) {
                 error("ลบไฟล์ดาวน์โหลดที่ไม่สมบูรณ์ไม่ได้")
             }
             val request = DownloadManager.Request(Uri.parse(MODEL_URL))
                 .setTitle("RAY AI · ดาวน์โหลดสมอง AI")
-                .setDescription("Qwen3-0.6B · ประมาณ 586 MB · ดาวน์โหลดผ่าน Wi-Fi")
-                .setAllowedOverMetered(false)
+                .setDescription(
+                    if (allowMetered) "Qwen3-0.6B · ใช้ข้อมูลได้ประมาณ 614 MB"
+                    else "Qwen3-0.6B · ประมาณ 614 MB · รอ Wi-Fi"
+                )
+                .setAllowedOverMetered(allowMetered)
                 .setAllowedOverRoaming(false)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalFilesDir(app, Environment.DIRECTORY_DOWNLOADS, MODEL_FILENAME)
                 .addRequestHeader("User-Agent", "RAY-AI-Android")
 
             val id = downloadManager.enqueue(request)
-            prefs.edit().putLong(KEY_DOWNLOAD_ID, id).apply()
+            prefs.edit()
+                .putLong(KEY_DOWNLOAD_ID, id)
+                .putBoolean(KEY_ALLOW_METERED, allowMetered)
+                .apply()
             mutableState.value = LocalAiState(
                 modelAvailable = false,
                 downloading = true,
-                status = "เริ่มดาวน์โหลดโมเดล AI · ใช้ Wi-Fi"
+                status = if (allowMetered) {
+                    "เริ่มดาวน์โหลดโมเดล AI ผ่านเครือข่ายที่ใช้อยู่ · ใช้ข้อมูลประมาณ 614 MB"
+                } else {
+                    "เริ่มดาวน์โหลดโมเดล AI · รอ Wi-Fi"
+                }
             )
             handler.removeCallbacks(downloadPoll)
             handler.post(downloadPoll)
@@ -130,7 +147,7 @@ class LocalAiBrain(context: Context) : AutoCloseable {
         handler.removeCallbacks(downloadPoll)
         val id = prefs.getLong(KEY_DOWNLOAD_ID, NO_DOWNLOAD)
         if (id != NO_DOWNLOAD) runCatching { downloadManager.remove(id) }
-        prefs.edit().remove(KEY_DOWNLOAD_ID).apply()
+        prefs.edit().remove(KEY_DOWNLOAD_ID).remove(KEY_ALLOW_METERED).apply()
         runCatching { if (modelFile.exists() && modelFile.length() < MIN_MODEL_BYTES) modelFile.delete() }
         mutableState.value = initialState().copy(status = "ยกเลิกการดาวน์โหลดแล้ว")
     }
@@ -157,19 +174,32 @@ class LocalAiBrain(context: Context) : AutoCloseable {
                 return
             }
             val status = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+            val reason = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
             val downloaded = it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
             val total = it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
             val progress = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
+            val allowMetered = prefs.getBoolean(KEY_ALLOW_METERED, false)
 
             when (status) {
                 DownloadManager.STATUS_PENDING,
                 DownloadManager.STATUS_RUNNING,
                 DownloadManager.STATUS_PAUSED -> {
-                    val description = if (total > 0L) {
-                        "กำลังดาวน์โหลดโมเดล AI · " + progress + "% (" +
-                            formatMb(downloaded) + " / " + formatMb(total) + " MB)"
-                    } else {
-                        "กำลังดาวน์โหลดโมเดล AI · " + formatMb(downloaded) + " MB"
+                    val description = when {
+                        status == DownloadManager.STATUS_PAUSED &&
+                            reason == DownloadManager.PAUSED_QUEUED_FOR_WIFI ->
+                            "รอ Wi-Fi · ดาวน์โหลดแล้ว $progress% · เลือกใช้ข้อมูลมือถือได้หากต้องการ"
+                        status == DownloadManager.STATUS_PAUSED &&
+                            reason == DownloadManager.PAUSED_WAITING_FOR_NETWORK ->
+                            "รอการเชื่อมต่ออินเทอร์เน็ต · ตรวจสอบ Wi-Fi หรือข้อมูลมือถือ"
+                        status == DownloadManager.STATUS_PAUSED &&
+                            reason == DownloadManager.PAUSED_WAITING_TO_RETRY ->
+                            "เครือข่ายสะดุด · Android กำลังลองดาวน์โหลดใหม่"
+                        total > 0L ->
+                            "กำลังดาวน์โหลดโมเดล AI · $progress% (${formatMb(downloaded)} / ${formatMb(total)} MB)"
+                        status == DownloadManager.STATUS_PENDING && !allowMetered ->
+                            "รอ Wi-Fi · ไฟล์ประมาณ 614 MB · เลือกใช้ข้อมูลมือถือได้"
+                        else ->
+                            "กำลังเชื่อมต่อเพื่อดาวน์โหลด · ${formatMb(downloaded)} MB"
                     }
                     mutableState.update {
                         it.copy(downloading = true, downloadProgress = progress, status = description, error = null)
@@ -178,7 +208,7 @@ class LocalAiBrain(context: Context) : AutoCloseable {
                     handler.postDelayed(downloadPoll, POLL_INTERVAL_MS)
                 }
                 DownloadManager.STATUS_SUCCESSFUL -> {
-                    prefs.edit().remove(KEY_DOWNLOAD_ID).apply()
+                    prefs.edit().remove(KEY_DOWNLOAD_ID).remove(KEY_ALLOW_METERED).apply()
                     val valid = modelFile.isFile && modelFile.length() >= MIN_MODEL_BYTES
                     mutableState.value = if (valid) {
                         LocalAiState(modelAvailable = true, status = "ดาวน์โหลดโมเดลเสร็จแล้ว · พร้อมโหลดสมอง AI")
@@ -191,7 +221,7 @@ class LocalAiBrain(context: Context) : AutoCloseable {
                 }
                 DownloadManager.STATUS_FAILED -> {
                     val reason = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
-                    prefs.edit().remove(KEY_DOWNLOAD_ID).apply()
+                    prefs.edit().remove(KEY_DOWNLOAD_ID).remove(KEY_ALLOW_METERED).apply()
                     runCatching { if (modelFile.exists()) modelFile.delete() }
                     mutableState.update {
                         it.copy(downloading = false, error = "DownloadManager error " + reason, status = "ดาวน์โหลดโมเดลไม่สำเร็จ")
@@ -433,12 +463,13 @@ class LocalAiBrain(context: Context) : AutoCloseable {
 
     companion object {
         const val MODEL_FILENAME = "Qwen3-0.6B.litertlm"
-        const val MODEL_SIZE_LABEL = "ประมาณ 586 MB"
+        const val MODEL_SIZE_LABEL = "ประมาณ 614 MB (586 MiB)"
         const val MODEL_URL =
             "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B.litertlm"
 
         private const val PREFS_NAME = "ray_local_ai"
         private const val KEY_DOWNLOAD_ID = "model_download_id"
+        private const val KEY_ALLOW_METERED = "allow_metered_download"
         private const val NO_DOWNLOAD = -1L
         private const val MIN_MODEL_BYTES = 500_000_000L
         private const val POLL_INTERVAL_MS = 1000L
