@@ -22,6 +22,10 @@ class RayModelResponseParserTest {
         )
         assertEquals("แตะ ค้นหา", (tap as RayModelOutput.DeviceAction).command)
         assertEquals("พิมพ์ สวัสดี", (type as RayModelOutput.DeviceAction).command)
+        val namedField = RayModelResponseParser.parse(
+            """<RAY_ACTION>{"action":"type_text","target":"เพลง","field":"ค้นหา"}</RAY_ACTION>"""
+        )
+        assertEquals("พิมพ์ เพลง ในช่อง ค้นหา", (namedField as RayModelOutput.DeviceAction).command)
     }
 
     @Test fun hidesModelThinkingFromVisibleText() {

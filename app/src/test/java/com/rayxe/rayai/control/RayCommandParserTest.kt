@@ -28,6 +28,8 @@ class RayCommandParserTest {
         assertEquals(RayDeviceCommand.TapSelectedRegion, RayCommandParser.parse("แตะตรงที่เลือก"))
         assertEquals(RayDeviceCommand.TapSelectedRegion, RayCommandParser.parse("tap selected region"))
         assertEquals(RayDeviceCommand.Type("สวัสดี"), RayCommandParser.parse("พิมพ์ สวัสดี"))
+        assertEquals(RayDeviceCommand.Type("เพลงที่ชอบ", "ค้นหา"), RayCommandParser.parse("พิมพ์เพลงที่ชอบในช่องค้นหา"))
+        assertEquals(RayDeviceCommand.Type("hello world", "search"), RayCommandParser.parse("type hello world in search"))
     }
 
     @Test fun screenMonitoringHasSeparateOnAndOffCommands() {

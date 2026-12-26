@@ -14,7 +14,7 @@ sealed interface RayDeviceCommand {
     data object ScrollUp : RayDeviceCommand
     data class Tap(val target: String) : RayDeviceCommand
     data object TapSelectedRegion : RayDeviceCommand
-    data class Type(val text: String) : RayDeviceCommand
+    data class Type(val text: String, val field: String? = null) : RayDeviceCommand
     data object Stop : RayDeviceCommand
 }
 
@@ -83,8 +83,26 @@ object RayCommandParser {
         val tapTarget = afterPrefix(input, listOf("แตะ", "กด", "คลิก", "tap", "click"))
         if (tapTarget != null) return tapTarget.takeIf { it.isNotBlank() }?.let(RayDeviceCommand::Tap)
 
+        val thaiFieldMatch = Regex(
+            """^(?:พิมพ์|ใส่ข้อความ|เขียนว่า)\\s*(.+?)\\s+(?:ลง)?ใน(?:ช่อง|กล่อง)\\s*(.+)$"""
+        ).find(input)
+        if (thaiFieldMatch != null) {
+            val value = thaiFieldMatch.groupValues[1].trim()
+            val field = thaiFieldMatch.groupValues[2].trim()
+            if (value.isNotBlank() && field.isNotBlank()) return RayDeviceCommand.Type(value, field)
+        }
+        val englishFieldMatch = Regex(
+            """^type\\s+(.+?)\\s+(?:in|into)\\s+(.+)$""",
+            RegexOption.IGNORE_CASE
+        ).find(input)
+        if (englishFieldMatch != null) {
+            val value = englishFieldMatch.groupValues[1].trim()
+            val field = englishFieldMatch.groupValues[2].trim()
+            if (value.isNotBlank() && field.isNotBlank()) return RayDeviceCommand.Type(value, field)
+        }
+
         val typeText = afterPrefix(input, listOf("พิมพ์", "ใส่ข้อความ", "เขียนว่า", "type"))
-        if (typeText != null) return typeText.takeIf { it.isNotBlank() }?.let(RayDeviceCommand::Type)
+        if (typeText != null) return typeText.takeIf { it.isNotBlank() }?.let { RayDeviceCommand.Type(it) }
 
         val openTarget = afterPrefix(
             input,

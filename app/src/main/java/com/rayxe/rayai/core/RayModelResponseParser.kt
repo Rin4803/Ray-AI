@@ -80,7 +80,10 @@ object RayModelResponseParser {
             "select_screen_region" -> "เลือกบริเวณหน้าจอ"
             "tap_text" -> target.takeIf { it.isNotBlank() }?.let { "แตะ $it" }
             "tap_selected_region" -> "แตะบริเวณที่เลือก"
-            "type_text" -> target.takeIf { it.isNotBlank() }?.let { "พิมพ์ $it" }
+            "type_text" -> target.takeIf { it.isNotBlank() }?.let { value ->
+                val field = action.optString("field").trim()
+                if (field.isBlank()) "พิมพ์ $value" else "พิมพ์ $value ในช่อง $field"
+            }
             else -> null
         }
     }

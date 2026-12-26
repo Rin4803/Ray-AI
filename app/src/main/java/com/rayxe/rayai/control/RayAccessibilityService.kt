@@ -22,6 +22,8 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Display
 import android.util.DisplayMetrics
 import android.view.Gravity
@@ -34,6 +36,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import java.util.Locale
 import androidx.core.content.ContextCompat
@@ -65,6 +68,9 @@ class RayAccessibilityService : AccessibilityService() {
     private var lastScreenReadAt = 0L
     private var screenReadPending = false
     private var screenToggleButton: Button? = null
+    private var appPickerContainer: LinearLayout? = null
+    private var appPickerList: LinearLayout? = null
+    private var appPickerCandidates: List<LauncherCandidate> = emptyList()
     private var regionSelector: RayRegionSelectorView? = null
     private var pendingRegionLabels: String? = null
     private var isRegionOcrPending = false
@@ -93,7 +99,7 @@ class RayAccessibilityService : AccessibilityService() {
 
     private sealed interface PendingAction {
         data class Tap(val target: String) : PendingAction
-        data class Type(val value: String) : PendingAction
+        data class Type(val value: String, val field: String?) : PendingAction
         data object TapSelectedRegion : PendingAction
     }
 
@@ -322,8 +328,12 @@ class RayAccessibilityService : AccessibilityService() {
         actions.addView(monitorButton, LinearLayout.LayoutParams(0, dp(42), 1.3f))
         actions.addView(makeButton("อ่านตอนนี้") { setStatus(readVisibleText()) }, LinearLayout.LayoutParams(0, dp(42), 1.1f))
         root.addView(actions)
+        root.addView(makeButton("เลือกจากรายชื่อแอปที่ติดตั้ง") { toggleAppPicker() })
         root.addView(makeButton("จับภาพ + อ่านข้อความไทย/อังกฤษ") { captureScreenshotAndOcr() })
         root.addView(makeButton("เลือกกรอบบนหน้าจอเพื่อถาม RAY") { captureScreenshotAndOcr(selectRegion = true) })
+        root.addView(makeButton("เลือกจุดบนหน้าจอเพื่อแตะ") {
+            captureScreenshotAndOcr(selectRegion = true, tapAfterSelection = true)
+        })
 
         val confirm = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -387,6 +397,106 @@ class RayAccessibilityService : AccessibilityService() {
             isAllCaps = false
             setOnClickListener { action() }
         }
+
+    private fun toggleAppPicker() {
+        val parent = panel ?: run {
+            showPanel()
+            panel
+        } ?: return
+
+        val existing = appPickerContainer
+        if (existing != null) {
+            parent.removeView(existing)
+            appPickerContainer = null
+            appPickerList = null
+            appPickerCandidates = emptyList()
+            return
+        }
+
+        val block = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        val search = EditText(this).apply {
+            hint = "ค้นหาจากชื่อแอปหรือเกมที่ติดตั้ง"
+            textSize = 13f
+            maxLines = 1
+            inputType = InputType.TYPE_CLASS_TEXT
+            setTextColor(0xFFFFFFFF.toInt())
+            setHintTextColor(0xFF9BA4B8.toInt())
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = rounded(0xFF30384B.toInt(), 10f)
+        }
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = false
+            addView(list)
+        }
+        block.addView(search, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        block.addView(scroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(220)
+        ))
+        parent.addView(block)
+        appPickerContainer = block
+        appPickerList = list
+        appPickerCandidates = installedLauncherCandidates()
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                renderInstalledAppList(s?.toString().orEmpty())
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        renderInstalledAppList("")
+        setStatus("พบแอปที่ Android แสดงใน Launcher ${appPickerCandidates.size} รายการ · แตะชื่อเพื่อเปิด")
+    }
+
+    private fun renderInstalledAppList(query: String) {
+        val list = appPickerList ?: return
+        list.removeAllViews()
+        val needle = normalizeAppToken(query)
+        val matches = appPickerCandidates.filter { candidate ->
+            needle.isBlank() ||
+                normalizeAppToken(candidate.label).contains(needle) ||
+                candidate.packageName.lowercase(Locale.ROOT).contains(query.trim().lowercase(Locale.ROOT))
+        }.take(120)
+
+        if (matches.isEmpty()) {
+            list.addView(TextView(this).apply {
+                text = "ไม่พบแอปที่ตรงกับคำค้นหา"
+                textSize = 12f
+                setTextColor(0xFFCBD1E0.toInt())
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+            })
+            return
+        }
+
+        matches.forEach { candidate ->
+            val item = TextView(this).apply {
+                text = candidate.label
+                textSize = 14f
+                setTextColor(0xFFFFFFFF.toInt())
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = rounded(0xFF30384B.toInt(), 8f)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { launchCandidate(candidate) }
+            }
+            list.addView(item, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(3)
+                bottomMargin = dp(3)
+            })
+        }
+    }
 
     private fun hidePanel(cancelTask: Boolean = true) {
         if (cancelTask && (activePlan != null || pending != null)) abortActivePlan("หยุดแผนงานแล้ว")
@@ -682,7 +792,7 @@ class RayAccessibilityService : AccessibilityService() {
      * Captures the active display only after the user presses the visible OCR button.
      * The screenshot is processed locally and discarded after OCR completes.
      */
-    private fun captureScreenshotAndOcr(selectRegion: Boolean = false) {
+    private fun captureScreenshotAndOcr(selectRegion: Boolean = false, tapAfterSelection: Boolean = false) {
         pendingRegionLabels = null
         isRegionOcrPending = false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -727,7 +837,7 @@ class RayAccessibilityService : AccessibilityService() {
                                 true
                             ).also { softwareBitmap.recycle() }
                         } else softwareBitmap
-                        if (selectRegion) showRegionSelector(finalBitmap)
+                        if (selectRegion) showRegionSelector(finalBitmap, tapAfterSelection)
                         else ensureOcrLanguageData(finalBitmap)
                     }
 
@@ -746,7 +856,7 @@ class RayAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun showRegionSelector(bitmap: Bitmap) {
+    private fun showRegionSelector(bitmap: Bitmap, tapAfterSelection: Boolean = false) {
         if (regionSelector != null) {
             bitmap.recycle()
             setStatus("มีหน้าต่างเลือกพื้นที่เปิดอยู่แล้ว")
@@ -768,7 +878,13 @@ class RayAccessibilityService : AccessibilityService() {
                 lastSelectedPoint = normalizedPoint
                 selectedRegionPackage = sourcePackage
                 selectedRegionAt = SystemClock.elapsedRealtime()
-                analyzeSelectedRegion(crop)
+                if (tapAfterSelection) {
+                    crop.recycle()
+                    pending = PendingAction.TapSelectedRegion
+                    askForConfirmation("กำลังจะส่งคำสั่งแตะจุดกึ่งกลางของกรอบที่คุณเลือกไว้ในแอปเดิม")
+                } else {
+                    analyzeSelectedRegion(crop)
+                }
             }
         }
         regionSelector = selector
@@ -1135,8 +1251,9 @@ class RayAccessibilityService : AccessibilityService() {
                 if (parsed.text.isBlank()) {
                     setStatus("ระบุข้อความที่ต้องการพิมพ์")
                 } else {
-                    pending = PendingAction.Type(parsed.text)
-                    askForConfirmation("กำลังจะพิมพ์ข้อความนี้ลงในช่องที่กำลังเลือกอยู่")
+                    pending = PendingAction.Type(parsed.text, parsed.field)
+                    val fieldLabel = parsed.field?.let { " ในช่อง $it" }.orEmpty()
+                    askForConfirmation("กำลังจะพิมพ์ข้อความนี้$fieldLabel")
                 }
                 true
             }
@@ -1172,6 +1289,43 @@ class RayAccessibilityService : AccessibilityService() {
         val label: String
     )
 
+    private fun installedLauncherCandidates(): List<LauncherCandidate> {
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return try {
+            packageManager.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
+                .mapNotNull { info ->
+                    val activity = info.activityInfo ?: return@mapNotNull null
+                    if (!activity.enabled || !activity.exported) return@mapNotNull null
+                    LauncherCandidate(
+                        packageName = activity.packageName,
+                        activityName = activity.name,
+                        label = info.loadLabel(packageManager).toString()
+                    )
+                }
+                .distinctBy { it.packageName }
+                .sortedBy { it.label.lowercase(Locale.ROOT) }
+        } catch (error: RuntimeException) {
+            setStatus("Android ไม่อนุญาตให้ค้นหารายการแอป: ${error.message ?: "Package visibility"}")
+            emptyList()
+        }
+    }
+
+    private fun launchCandidate(candidate: LauncherCandidate): Boolean {
+        val launch = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .setComponent(ComponentName(candidate.packageName, candidate.activityName))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        return try {
+            startActivity(launch)
+            setStatus("กำลังเปิด ${candidate.label}")
+            hidePanel(cancelTask = false)
+            true
+        } catch (error: RuntimeException) {
+            setStatus("เปิด ${candidate.label} ไม่สำเร็จ: ${error.message ?: "Android ปฏิเสธการเปิดแอป"}")
+            false
+        }
+    }
+
     private fun normalizeAppToken(value: String): String =
         value.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]"), "")
 
@@ -1196,23 +1350,7 @@ class RayAccessibilityService : AccessibilityService() {
             return
         }
 
-        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val matches = try {
-            packageManager.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
-                .mapNotNull { info ->
-                    val activity = info.activityInfo ?: return@mapNotNull null
-                    if (!activity.enabled || !activity.exported) return@mapNotNull null
-                    LauncherCandidate(
-                        packageName = activity.packageName,
-                        activityName = activity.name,
-                        label = info.loadLabel(packageManager).toString()
-                    )
-                }
-                .distinctBy { it.packageName }
-        } catch (error: RuntimeException) {
-            setStatus("Android ไม่อนุญาตให้ค้นหารายการแอป: ${error.message ?: "Package visibility"}")
-            emptyList()
-        }
+        val matches = installedLauncherCandidates()
 
         if (matches.isEmpty()) {
             if (launchKnownPackage(query)) return
@@ -1253,18 +1391,7 @@ class RayAccessibilityService : AccessibilityService() {
             return
         }
 
-        val candidate = best.single()
-        val launch = Intent(Intent.ACTION_MAIN)
-            .addCategory(Intent.CATEGORY_LAUNCHER)
-            .setComponent(ComponentName(candidate.packageName, candidate.activityName))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        try {
-            startActivity(launch)
-            setStatus("กำลังเปิด ${candidate.label}")
-            hidePanel(cancelTask = false)
-        } catch (error: RuntimeException) {
-            setStatus("เปิด ${candidate.label} ไม่สำเร็จ: ${error.message ?: "Android ปฏิเสธการเปิดแอป"}")
-        }
+        launchCandidate(best.single())
     }
 
 
@@ -1331,7 +1458,7 @@ class RayAccessibilityService : AccessibilityService() {
         }
         val result = when (action) {
             is PendingAction.Tap -> tapVisibleText(action.target)
-            is PendingAction.Type -> typeIntoFocusedField(action.value)
+            is PendingAction.Type -> typeIntoFocusedField(action.value, action.field)
             PendingAction.TapSelectedRegion -> return
         }
         val success = when (action) {
@@ -1477,28 +1604,81 @@ class RayAccessibilityService : AccessibilityService() {
         return "พบ “$target” แต่แอปไม่อนุญาตให้แตะรายการนี้"
     }
 
-    private fun typeIntoFocusedField(value: String): String {
+    private fun typeIntoFocusedField(value: String, requestedField: String? = null): String {
         val root = activeAppRoot() ?: return "ไม่พบแอปที่เปิดอยู่ให้ควบคุม"
-        val node = try {
-            root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        } catch (_: RuntimeException) {
-            null
-        } ?: return "แตะช่องข้อความในแอปก่อน แล้วจึงสั่ง RAY ให้พิมพ์"
+        val node = if (requestedField.isNullOrBlank()) {
+            try {
+                root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            } catch (_: RuntimeException) {
+                null
+            }
+        } else {
+            findEditableField(root, requestedField)
+        } ?: return if (requestedField.isNullOrBlank()) {
+            "ไม่พบช่องข้อความที่กำลังเลือกอยู่ · แตะช่องนั้นก่อน หรือระบุชื่อช่อง เช่น พิมพ์สวัสดีในช่องค้นหา"
+        } else {
+            "ไม่พบช่อง “$requestedField” บนหน้าจอปัจจุบัน"
+        }
+
         val fieldInfo = listOf(
             node.hintText?.toString().orEmpty(),
             node.viewIdResourceName.orEmpty(),
-            node.contentDescription?.toString().orEmpty()
+            node.contentDescription?.toString().orEmpty(),
+            node.text?.toString().orEmpty()
         ).joinToString(" ").lowercase(Locale.ROOT)
         val sensitiveField = node.isPassword || listOf(
             "password", "passcode", "otp", "verification", "รหัสผ่าน", "รหัสยืนยัน", "รหัส otp"
         ).any { fieldInfo.contains(it) }
         if (sensitiveField) return "RAY จะไม่พิมพ์ลงในช่องรหัสผ่านหรือรหัสยืนยัน"
-        if (!node.isEditable) return "ช่องที่เลือกอยู่ไม่ใช่ช่องข้อความ"
+        if (!node.isEditable) return "ช่องที่ระบุไม่ใช่ช่องข้อความ"
+
+        if (!requestedField.isNullOrBlank()) {
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+        val focusedNode = if (!requestedField.isNullOrBlank()) {
+            try {
+                root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            } catch (_: RuntimeException) {
+                null
+            } ?: node
+        } else node
+        if (focusedNode.isPassword) return "RAY จะไม่พิมพ์ลงในช่องรหัสผ่านหรือรหัสยืนยัน"
+
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
         }
-        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        val ok = focusedNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         return if (ok) "พิมพ์ข้อความแล้ว" else "แอปไม่อนุญาตให้แก้ไขช่องนี้"
+    }
+
+    private fun findEditableField(
+        root: AccessibilityNodeInfo,
+        requestedField: String
+    ): AccessibilityNodeInfo? {
+        val needle = normalizeAppToken(requestedField)
+        if (needle.isBlank()) return null
+        val ranked = visibleNodes(root).mapNotNull { node ->
+            if (!node.isVisibleToUser || !node.isEditable || node.isPassword) return@mapNotNull null
+            val labels = listOf(
+                node.hintText?.toString().orEmpty(),
+                node.viewIdResourceName.orEmpty(),
+                node.contentDescription?.toString().orEmpty(),
+                node.text?.toString().orEmpty(),
+                node.parent?.text?.toString().orEmpty(),
+                node.parent?.contentDescription?.toString().orEmpty()
+            ).map(::normalizeAppToken).filter { it.isNotBlank() }
+            val score = when {
+                labels.any { it == needle } -> 120
+                labels.any { it.contains(needle) } -> 100
+                labels.any { needle.contains(it) && it.length >= 3 } -> 75
+                else -> 0
+            }
+            if (score > 0) node to score else null
+        }.sortedByDescending { it.second }
+        val best = ranked.firstOrNull() ?: return null
+        if (ranked.count { it.second == best.second } > 1) return null
+        return best.first
     }
 
     private fun scrollScreen(forward: Boolean): String {
