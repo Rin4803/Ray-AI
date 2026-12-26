@@ -10,6 +10,18 @@ class SkillRegistryTest {
         assertTrue((response as SkillResponse.Handled).message.contains("RAY AI"))
     }
 
+    @Test fun colloquialGreetingDoesNotNeedTheLanguageModel() {
+        val registry = BuiltinSkills.createRegistry()
+        assertTrue(registry.dispatch("โย่", SkillContext(0)) is SkillResponse.Handled)
+        assertTrue(registry.dispatch("ไง", SkillContext(0)) is SkillResponse.Handled)
+    }
+
+    @Test fun colloquialCapabilityQuestionDoesNotNeedTheLanguageModel() {
+        val response = BuiltinSkills.createRegistry().dispatch("เอ็งทำอะไรได้บ้าง", SkillContext(0))
+        assertTrue(response is SkillResponse.Handled)
+        assertTrue((response as SkillResponse.Handled).message.contains("สนทนาออฟไลน์"))
+    }
+
     @Test fun memorySkillUsesSuppliedCount() {
         val response = BuiltinSkills.createRegistry().dispatch("มีความจำกี่รายการ", SkillContext(7))
         assertTrue((response as SkillResponse.Handled).message.contains("7"))

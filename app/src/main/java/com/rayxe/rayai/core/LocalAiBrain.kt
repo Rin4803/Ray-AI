@@ -456,10 +456,11 @@ class LocalAiBrain(context: Context) : AutoCloseable {
                             "\n\nคำถามหรือคำสั่งของผู้ใช้:\n" + boundedQuestion
                     }
                     val response = StringBuilder()
-                    val outputLimit = if (text.startsWith("RAY_AGENT_CONTINUE")) {
-                        AGENT_MAX_OUTPUT_TOKENS
-                    } else {
-                        DEFAULT_MAX_OUTPUT_TOKENS
+                    val outputLimit = when {
+                        text.startsWith("RAY_AGENT_CONTINUE") -> AGENT_MAX_OUTPUT_TOKENS
+                        DETAILED_REQUEST_MARKERS.any { marker -> text.contains(marker, ignoreCase = true) } ->
+                            LONG_RESPONSE_MAX_OUTPUT_TOKENS
+                        else -> DEFAULT_MAX_OUTPUT_TOKENS
                     }
                     var chunkCount = 0
                     activeConversation.sendMessageAsync(
@@ -609,8 +610,13 @@ class LocalAiBrain(context: Context) : AutoCloseable {
         private const val MAX_MEMORY_CHARS = 160
         private const val MAX_USER_MESSAGE_CHARS = 1400
         private const val MODEL_CONTEXT_TOKENS = 2048
-        private const val DEFAULT_MAX_OUTPUT_TOKENS = 320
-        private const val AGENT_MAX_OUTPUT_TOKENS = 160
-        private const val STREAM_UPDATE_EVERY_CHUNKS = 2
+        private const val DEFAULT_MAX_OUTPUT_TOKENS = 144
+        private const val LONG_RESPONSE_MAX_OUTPUT_TOKENS = 256
+        private const val AGENT_MAX_OUTPUT_TOKENS = 128
+        private const val STREAM_UPDATE_EVERY_CHUNKS = 1
+        private val DETAILED_REQUEST_MARKERS = listOf(
+            "อธิบายละเอียด", "ขอรายละเอียด", "ลงรายละเอียด", "เปรียบเทียบ",
+            "สรุปละเอียด", "ทีละขั้น", "ยกตัวอย่าง", "step by step", "in detail"
+        )
     }
 }

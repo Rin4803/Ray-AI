@@ -14,11 +14,13 @@ object BuiltinSkills {
         override val title = "Greeting"
         override val description = "Responds to a greeting without network access."
         override fun canHandle(input: String): Boolean {
-            val value = input.lowercase(Locale.ROOT)
-            return listOf("สวัสดี", "หวัดดี", "hello", "hi").any { value.contains(it) }
+            val value = input.trim().lowercase(Locale.ROOT).trimEnd('.', '!', '?', '。', '！', '？')
+            return value in setOf("สวัสดี", "หวัดดี", "ดี", "ดีครับ", "ดีค่ะ", "ว่าไง", "ไง", "โย่", "โย", "hello", "hi", "hey") ||
+                value.startsWith("สวัสดี") || value.startsWith("หวัดดี") ||
+                value.startsWith("hello ") || value.startsWith("hey ")
         }
         override fun execute(input: String, context: SkillContext) =
-            SkillResponse.Handled("สวัสดี ฉันคือ RAY AI ตอนนี้ทำงานด้วยระบบพื้นฐานบนอุปกรณ์ สามารถคุยและบันทึกความจำในเครื่องได้")
+            SkillResponse.Handled("ว่าไง ฉันคือ RAY AI พร้อมช่วยงานที่รองรับอยู่ในเครื่อง")
     }
 
     private object HelpSkill : RaySkill {
@@ -27,10 +29,15 @@ object BuiltinSkills {
         override val description = "Explains the capabilities currently available in this build."
         override fun canHandle(input: String): Boolean {
             val value = input.lowercase(Locale.ROOT)
-            return listOf("คุณทำอะไรได้", "ช่วยอะไรได้", "ความสามารถ").any { value.contains(it) }
+            return listOf(
+                "ทำอะไรได้บ้าง", "ทำอะไรได้", "คุณทำอะไรได้", "เอ็งทำอะไรได้",
+                "ช่วยอะไรได้", "ช่วยฉันได้", "ความสามารถ"
+            ).any { value.contains(it) }
         }
         override fun execute(input: String, context: SkillContext) =
-            SkillResponse.Handled("ตอนนี้ฉันช่วยสนทนาแบบออฟไลน์ จัดเก็บประวัติแชตและความจำในเครื่อง รับเสียงเมื่อคุณกดไมโครโฟน และอ่านคำตอบออกเสียงได้ ความสามารถออนไลน์และการควบคุมแอปยังอยู่ในแผนพัฒนา")
+            SkillResponse.Handled(
+                "ตอนนี้ RAY สนทนาออฟไลน์ด้วยโมเดลที่ติดตั้ง เก็บประวัติแชตและความจำไว้ในเครื่อง รับเสียงต่อเนื่องเมื่อเปิดใช้ อ่านคำตอบออกเสียง และควบคุมแอปได้เมื่อเปิดสิทธิ์ Accessibility เช่น เปิดแอป อ่านข้อความที่ Android เปิดเผย และแตะหรือพิมพ์โดยมีการยืนยันก่อน บางแอปอาจไม่เปิดเผยปุ่มหรือช่องกรอกข้อมูลให้ควบคุมได้ ส่วนการค้นเว็บ/ข่าวสดและคำปลุก Hey RAY ยังไม่เปิดใช้"
+            )
     }
 
     private object CurrentTimeSkill : RaySkill {

@@ -8,7 +8,7 @@ class AssistantEngine(
         if (input.isBlank()) return "พิมพ์ข้อความหรือกดปุ่มไมโครโฟนเพื่อเริ่มต้น"
         return when (val result = skills.dispatch(input, SkillContext(savedMemoryCount))) {
             is SkillResponse.Handled -> result.message
-            null -> "ได้รับข้อความแล้ว แต่สมองออฟไลน์รุ่นเริ่มต้นยังตอบคำถามทั่วไปได้จำกัด ฉันจะไม่แต่งข้อมูลที่ไม่รู้ หากต้องการคำตอบที่กว้างขึ้นต้องเพิ่มโมเดล AI หรือ Skill ที่ผ่านการทดสอบ"
+            null -> "รับข้อความแล้ว แต่ยังไม่มีโมเดลภาษาในเครื่องพร้อมตอบคำถามทั่วไป ไปที่ Settings แล้วติดตั้งและโหลดสมอง AI ก่อน จากนั้นลองส่งคำถามอีกครั้ง"
         }
     }
 }

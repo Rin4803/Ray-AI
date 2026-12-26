@@ -80,6 +80,14 @@ private enum class RayTab(val title: String, val symbol: String) {
     CHAT("Chat", "◉"), MEMORY("Memory", "▤"), SKILLS("Skills", "◇"), SETTINGS("Settings", "⚙")
 }
 
+private fun shouldAttachScreenContext(input: String): Boolean {
+    val value = input.lowercase()
+    return listOf(
+        "หน้าจอ", "บนจอ", "ปุ่ม", "แตะ", "กด", "พิมพ์", "ช่อง", "ในแอป",
+        "แอปที่เปิด", "อ่านให้", "อ่านตรง", "อยู่ตรงไหน", "ช่วยดู", "ภาพนี้"
+    ).any(value::contains)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RayApp() {
@@ -299,12 +307,20 @@ fun RayApp() {
                     .putExtra(RayControlContract.EXTRA_TEXT, text)
                     .putExtra(RayControlContract.EXTRA_SOURCE, "chat")
             )
+        } else if (brainState.busy) {
+            appendMessage(ChatMessage(
+                "assistant",
+                "RAY กำลังตอบคำถามก่อนหน้าอยู่ ข้อความใหม่นี้ยังไม่ได้ส่ง กรุณาส่งอีกครั้งเมื่อสถานะกลับมาพร้อม"
+            ))
         } else if (brainState.ready) {
-            val placeholder = ChatMessage("assistant", "กำลังตอบ...")
+            val placeholder = ChatMessage("assistant", "กำลังเริ่มคิด...")
             messages.add(placeholder)
+            val requestScreenContext = if (
+                screenMonitoringEnabled && shouldAttachScreenContext(text)
+            ) latestScreenContext else ""
             brain.sendMessage(
                 text,
-                latestScreenContext,
+                requestScreenContext,
                 memories.map { it.text },
                 onProgress = { partial ->
                     val visible = partial.trimStart()
@@ -611,7 +627,11 @@ private fun ChatScreen(
                 }
                 Text(if (voiceListeningEnabled) "หยุดฟัง" else "ฟังตลอด", style = MaterialTheme.typography.labelSmall)
             }
-            Button(onClick = { onSend(draft) }, modifier = Modifier.height(54.dp)) { Text("ส่ง") }
+            Button(
+                onClick = { onSend(draft) },
+                enabled = !brainBusy,
+                modifier = Modifier.height(54.dp)
+            ) { Text(if (brainBusy) "คิดอยู่" else "ส่ง") }
         }
     }
 }
