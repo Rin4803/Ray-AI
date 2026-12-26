@@ -84,10 +84,11 @@ fun RayApp() {
     var voiceOutputEnabled by remember { mutableStateOf(store.voiceOutputEnabled) }
     var draft by remember { mutableStateOf("") }
     var speechStatus by remember { mutableStateOf("ไมโครโฟนปิดอยู่") }
+    var speechOutputStatus by remember { mutableStateOf("กำลังเตรียมระบบเสียง...") }
     val speechInput = remember {
         SpeechInput(context, onResult = { draft = it }, onStatus = { speechStatus = it })
     }
-    val speechOutput = remember { SpeechOutput(context) }
+    val speechOutput = remember { SpeechOutput(context) { speechOutputStatus = it } }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -152,6 +153,7 @@ fun RayApp() {
         when (selectedTab) {
             RayTab.CHAT -> ChatScreen(
                 messages = messages, draft = draft, speechStatus = speechStatus,
+                voiceStatus = speechOutputStatus, onSpeakMessage = { speechOutput.speak(it) },
                 onDraftChange = { draft = it }, onSend = ::sendMessage, onListen = ::startListening,
                 modifier = Modifier.padding(padding)
             )
@@ -169,6 +171,8 @@ fun RayApp() {
                     store.voiceOutputEnabled = it
                     if (!it) speechOutput.stop()
                 },
+                voiceStatus = speechOutputStatus,
+                onTestVoice = { speechOutput.speak("สวัสดี ฉันคือ RAY AI นี่คือการทดสอบเสียงภาษาไทย") },
                 onClearChat = {
                     messages.clear()
                     store.clearMessages()
@@ -182,7 +186,8 @@ fun RayApp() {
 
 @Composable
 private fun ChatScreen(
-    messages: List<ChatMessage>, draft: String, speechStatus: String,
+    messages: List<ChatMessage>, draft: String, speechStatus: String, voiceStatus: String,
+    onSpeakMessage: (String) -> Unit,
     onDraftChange: (String) -> Unit, onSend: (String) -> Unit, onListen: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -198,8 +203,11 @@ private fun ChatScreen(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) { items(messages) { message -> ChatBubble(message) } }
+        ) { items(messages) { message -> ChatBubble(message, onSpeak = onSpeakMessage) } }
         Text(speechStatus, style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp))
+        Text("เสียงพูด: $voiceStatus", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp))
         Row(
@@ -224,7 +232,7 @@ private fun ChatScreen(
 }
 
 @Composable
-private fun ChatBubble(message: ChatMessage) {
+private fun ChatBubble(message: ChatMessage, onSpeak: (String) -> Unit) {
     val isUser = message.role == "user"
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -240,8 +248,12 @@ private fun ChatBubble(message: ChatMessage) {
             ),
             modifier = Modifier.widthIn(max = 340.dp)
         ) {
-            Text(message.content, modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                style = MaterialTheme.typography.bodyLarge)
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Text(message.content, style = MaterialTheme.typography.bodyLarge)
+                if (!isUser) {
+                    TextButton(onClick = { onSpeak(message.content) }) { Text("ฟังอีกครั้ง") }
+                }
+            }
         }
     }
 }
@@ -316,6 +328,7 @@ private fun SkillsScreen(modifier: Modifier = Modifier) {
 @Composable
 private fun SettingsScreen(
     voiceOutputEnabled: Boolean, onVoiceOutputChanged: (Boolean) -> Unit,
+    voiceStatus: String, onTestVoice: () -> Unit,
     onClearChat: () -> Unit, modifier: Modifier = Modifier
 ) {
     var showClearDialog by remember { mutableStateOf(false) }
@@ -343,6 +356,8 @@ private fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        Text("สถานะเสียง: $voiceStatus", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Button(onClick = onTestVoice) { Text("ทดลองเสียงภาษาไทย") }
         Button(onClick = { showClearDialog = true }) { Text("ล้างประวัติแชต") }
     }
     if (showClearDialog) {
