@@ -229,15 +229,20 @@ fun RayApp() {
                     appendMessage(ChatMessage("assistant", answer))
                     speakAssistantReply(answer)
                 } else {
-                    val summary = "วางแผน “${output.goal}” ไว้ ${output.commands.size} ขั้นตอน จะหยุดเมื่อพบข้อผิดพลาด และจะขอยืนยันก่อนแตะหรือพิมพ์"
+                    val summary = "วางแผน “${output.goal}” ไว้ ${output.commands.size} ขั้นตอน · RAY จะประเมินหน้าจอใหม่หลังแต่ละขั้น (สูงสุด 10 ขั้น) และขอยืนยันก่อนแตะหรือพิมพ์"
                     appendMessage(ChatMessage("assistant", summary))
                     context.sendBroadcast(
                         RayControlContract.intent(context, RayControlContract.ACTION_PLAN)
                             .putStringArrayListExtra(RayControlContract.EXTRA_COMMANDS, ArrayList(output.commands))
                             .putExtra(RayControlContract.EXTRA_GOAL, output.goal)
                     )
-                    speakAssistantReply("ฉันวางแผนแล้ว กำลังเริ่มทำทีละขั้นตอน")
+                    speakAssistantReply("ฉันวางแผนแล้ว กำลังทำทีละขั้นและจะตรวจผลทุกครั้ง")
                 }
+            }
+            is RayModelOutput.AgentDone -> {
+                val answer = output.message.ifBlank { "งานนี้เสร็จแล้ว" }
+                appendMessage(ChatMessage("assistant", answer))
+                speakAssistantReply(answer)
             }
             is RayModelOutput.DeviceAction -> {
                 if (!accessibilityEnabled) {
@@ -316,6 +321,75 @@ fun RayApp() {
                             }
                         }
                     }
+                    RayControlContract.ACTION_AGENT_REQUEST -> {
+                        val goal = intent.getStringExtra(RayControlContract.EXTRA_AGENT_GOAL).orEmpty().take(160)
+                        val step = intent.getIntExtra(RayControlContract.EXTRA_AGENT_STEP, 0)
+                        val lastCommand = intent.getStringExtra(RayControlContract.EXTRA_AGENT_LAST_COMMAND).orEmpty().take(200)
+                        val lastResult = intent.getStringExtra(RayControlContract.EXTRA_AGENT_RESULT).orEmpty().take(500)
+                        val screen = intent.getStringExtra(RayControlContract.EXTRA_TEXT).orEmpty().take(1200)
+                        val prompt = """
+                            RAY_AGENT_CONTINUE
+                            เป้าหมายของผู้ใช้: $goal
+                            ทำสำเร็จแล้ว $step ขั้น
+                            การกระทำล่าสุด: $lastCommand
+                            ผลที่ Android รายงาน: $lastResult
+                            เลือกการกระทำถัดไปเพียงหนึ่งอย่างจากเป้าหมายและผลที่เกิดขึ้นจริง
+                            ถ้ายังต้องทำต่อ ให้ตอบ <RAY_ACTION>{"action":"ชื่อการกระทำ","target":"เป้าหมายถ้ามี"}</RAY_ACTION>
+                            ถ้างานเสร็จแล้ว หรือไม่สามารถทำต่อโดยไม่เดา ให้ตอบ <RAY_DONE>บอกผู้ใช้สั้น ๆ ว่าเสร็จหรือควรทำอะไรต่อ</RAY_DONE>
+                            ห้ามส่งแผนหลายขั้นในรอบนี้ ห้ามอ้างว่าทำสำเร็จก่อน Android ยืนยัน และห้ามทำคำสั่งที่ไม่อยู่ในรายการอนุญาต
+                        """.trimIndent()
+                        brain.sendMessage(prompt, screen, memories.map { it.text }) { result ->
+                            result.onSuccess { raw ->
+                                when (val output = RayModelResponseParser.parse(raw)) {
+                                    is RayModelOutput.DeviceAction -> {
+                                        currentAppendMessage(ChatMessage("assistant", "ขั้นถัดไป: ${output.command}"))
+                                        context.sendBroadcast(
+                                            RayControlContract.intent(context, RayControlContract.ACTION_AGENT_COMMAND)
+                                                .putExtra(RayControlContract.EXTRA_TEXT, output.command)
+                                        )
+                                    }
+                                    is RayModelOutput.TaskPlan -> {
+                                        val command = output.commands.firstOrNull()
+                                        if (command.isNullOrBlank()) {
+                                            context.sendBroadcast(
+                                                RayControlContract.intent(context, RayControlContract.ACTION_AGENT_DONE)
+                                                    .putExtra(RayControlContract.EXTRA_TEXT, "RAY ไม่พบขั้นตอนถัดไปที่ทำได้")
+                                            )
+                                        } else {
+                                            currentAppendMessage(ChatMessage("assistant", "ขั้นถัดไป: $command"))
+                                            context.sendBroadcast(
+                                                RayControlContract.intent(context, RayControlContract.ACTION_AGENT_COMMAND)
+                                                    .putExtra(RayControlContract.EXTRA_TEXT, command)
+                                            )
+                                        }
+                                    }
+                                    is RayModelOutput.AgentDone -> {
+                                        currentAppendMessage(ChatMessage("assistant", output.message))
+                                        context.sendBroadcast(
+                                            RayControlContract.intent(context, RayControlContract.ACTION_AGENT_DONE)
+                                                .putExtra(RayControlContract.EXTRA_TEXT, output.message)
+                                        )
+                                    }
+                                    is RayModelOutput.Text -> {
+                                        val message = output.content.ifBlank { "RAY หยุดแผน เพราะยังตัดสินใจขั้นถัดไปไม่ได้" }
+                                        currentAppendMessage(ChatMessage("assistant", message))
+                                        context.sendBroadcast(
+                                            RayControlContract.intent(context, RayControlContract.ACTION_AGENT_DONE)
+                                                .putExtra(RayControlContract.EXTRA_TEXT, message)
+                                        )
+                                    }
+                                }
+                            }
+                            result.onFailure { error ->
+                                val message = "RAY หยุดแผน เพราะ AI ประเมินขั้นถัดไปไม่สำเร็จ: ${error.message ?: "ข้อผิดพลาด"}"
+                                currentAppendMessage(ChatMessage("assistant", message))
+                                context.sendBroadcast(
+                                    RayControlContract.intent(context, RayControlContract.ACTION_AGENT_DONE)
+                                        .putExtra(RayControlContract.EXTRA_TEXT, message)
+                                )
+                            }
+                        }
+                    }
                     RayControlContract.ACTION_RESULT -> {
                         val result = intent.getStringExtra(RayControlContract.EXTRA_TEXT).orEmpty()
                         if (result.isNotBlank()) {
@@ -339,6 +413,7 @@ fun RayApp() {
         val filter = IntentFilter().apply {
             addAction(RayControlContract.ACTION_TRANSCRIPT)
             addAction(RayControlContract.ACTION_RESULT)
+            addAction(RayControlContract.ACTION_AGENT_REQUEST)
             addAction(RayControlContract.ACTION_STATUS)
             addAction(RayControlContract.ACTION_SCREEN_CONTEXT)
             addAction(RayControlContract.ACTION_SCREEN_MONITORING_STATUS)

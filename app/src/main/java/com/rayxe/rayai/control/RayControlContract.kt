@@ -7,6 +7,9 @@ import android.content.Intent
 object RayControlContract {
     const val ACTION_COMMAND = "com.rayxe.rayai.ACTION_COMMAND"
     const val ACTION_PLAN = "com.rayxe.rayai.ACTION_PLAN"
+    const val ACTION_AGENT_REQUEST = "com.rayxe.rayai.ACTION_AGENT_REQUEST"
+    const val ACTION_AGENT_COMMAND = "com.rayxe.rayai.ACTION_AGENT_COMMAND"
+    const val ACTION_AGENT_DONE = "com.rayxe.rayai.ACTION_AGENT_DONE"
     const val ACTION_TRANSCRIPT = "com.rayxe.rayai.ACTION_TRANSCRIPT"
     const val ACTION_RESULT = "com.rayxe.rayai.ACTION_RESULT"
     const val ACTION_STATUS = "com.rayxe.rayai.ACTION_STATUS"
@@ -20,6 +23,10 @@ object RayControlContract {
     const val EXTRA_ENABLED = "enabled"
     const val EXTRA_COMMANDS = "commands"
     const val EXTRA_GOAL = "goal"
+    const val EXTRA_AGENT_GOAL = "agent_goal"
+    const val EXTRA_AGENT_STEP = "agent_step"
+    const val EXTRA_AGENT_LAST_COMMAND = "agent_last_command"
+    const val EXTRA_AGENT_RESULT = "agent_result"
 
     const val PREFS = "ray_control_state"
     const val KEY_LISTENING = "continuous_listening"

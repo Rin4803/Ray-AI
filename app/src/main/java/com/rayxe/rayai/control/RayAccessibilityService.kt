@@ -76,6 +76,8 @@ class RayAccessibilityService : AccessibilityService() {
     private var activePlanIndex: Int = 0
     private var planExecutingStep = false
     private var planWaitingForConfirmation = false
+    private var adaptiveAgent = false
+    private var agentStepCount = 0
     private var statusVersion: Long = 0L
     private val planAdvanceRunnable = Runnable { runNextPlanStep() }
     private val ocrExecutor = Executors.newSingleThreadExecutor { runnable ->
@@ -430,9 +432,28 @@ class RayAccessibilityService : AccessibilityService() {
 
         activePlanIndex += 1
         val previousCommand = activePlan?.getOrNull(activePlanIndex - 1).orEmpty()
-        val delay = if (previousCommand.startsWith("เปิด ")) APP_TRANSITION_DELAY_MS else STEP_DELAY_MS
+        val delay = if (previousCommand.startsWith("เปิด ") || previousCommand.startsWith("เปลี่ยน ")) {
+            APP_TRANSITION_DELAY_MS
+        } else {
+            STEP_DELAY_MS
+        }
         screenHandler.removeCallbacks(planAdvanceRunnable)
-        screenHandler.postDelayed(planAdvanceRunnable, delay)
+        if (adaptiveAgent) {
+            agentStepCount += 1
+            if (agentStepCount >= MAX_AGENT_STEPS) {
+                val goal = activePlanGoal
+                clearActivePlan()
+                setStatus("หยุดแผน “$goal” หลังทำ $MAX_AGENT_STEPS ขั้นเพื่อป้องกันการทำงานวนไม่สิ้นสุด · ตรวจผลบนหน้าจอ")
+                return
+            }
+            screenHandler.postDelayed({
+                if (adaptiveAgent && activePlan != null) {
+                    requestAdaptiveAgentNextStep(previousCommand, message)
+                }
+            }, delay)
+        } else {
+            screenHandler.postDelayed(planAdvanceRunnable, delay)
+        }
     }
 
     private fun looksLikeFailure(message: String): Boolean {
@@ -461,7 +482,9 @@ class RayAccessibilityService : AccessibilityService() {
         activePlanIndex = 0
         planExecutingStep = false
         planWaitingForConfirmation = false
-        setStatus("เริ่มแผน: $activePlanGoal · มี ${commands.size} ขั้นตอน")
+        adaptiveAgent = true
+        agentStepCount = 0
+        setStatus("เริ่มงานแบบปรับตามหน้าจอ: $activePlanGoal · สูงสุด $MAX_AGENT_STEPS ขั้น")
         screenHandler.postDelayed(planAdvanceRunnable, PLAN_START_DELAY_MS)
     }
 
@@ -476,7 +499,12 @@ class RayAccessibilityService : AccessibilityService() {
         }
 
         val command = commands[activePlanIndex]
-        setStatus("กำลังทำขั้น ${activePlanIndex + 1}/${commands.size}: $command")
+        val stepLabel = if (adaptiveAgent) {
+            "กำลังทำขั้น ${agentStepCount + 1}/$MAX_AGENT_STEPS"
+        } else {
+            "กำลังทำขั้น ${activePlanIndex + 1}/${commands.size}"
+        }
+        setStatus("$stepLabel: $command")
         val before = statusVersion
         planExecutingStep = true
         val accepted = processCommand(command)
@@ -494,6 +522,8 @@ class RayAccessibilityService : AccessibilityService() {
         activePlanIndex = 0
         planExecutingStep = false
         planWaitingForConfirmation = false
+        adaptiveAgent = false
+        agentStepCount = 0
     }
 
     private fun cancelRegionSelection() {
@@ -512,6 +542,46 @@ class RayAccessibilityService : AccessibilityService() {
         pending = null
         confirmArea?.visibility = View.GONE
         if (hadPlan && !message.isNullOrBlank()) setStatus(message)
+    }
+
+
+    private fun requestAdaptiveAgentNextStep(previousCommand: String, lastResult: String) {
+        if (!adaptiveAgent || activePlan == null) return
+        setStatus("กำลังประเมินหน้าจอและเลือกขั้นตอนถัดไป...", completePlanStep = false)
+        val screen = readVisibleText()
+        sendBroadcast(
+            RayControlContract.intent(this, RayControlContract.ACTION_AGENT_REQUEST)
+                .putExtra(RayControlContract.EXTRA_AGENT_GOAL, activePlanGoal)
+                .putExtra(RayControlContract.EXTRA_AGENT_STEP, agentStepCount)
+                .putExtra(RayControlContract.EXTRA_AGENT_LAST_COMMAND, previousCommand.take(200))
+                .putExtra(RayControlContract.EXTRA_AGENT_RESULT, lastResult.take(500))
+                .putExtra(RayControlContract.EXTRA_TEXT, screen.take(1200))
+        )
+    }
+
+    private fun acceptAdaptiveAgentCommand(command: String) {
+        if (!adaptiveAgent || activePlan == null) return
+        val parsed = RayCommandParser.parse(command)
+        if (parsed == null || parsed == RayDeviceCommand.Stop) {
+            abortActivePlan("หยุดแผน “$activePlanGoal” เพราะคำสั่งขั้นถัดไปไม่ผ่านการตรวจสอบ")
+            return
+        }
+        if (agentStepCount >= MAX_AGENT_STEPS) {
+            abortActivePlan("หยุดแผน “$activePlanGoal” เพราะถึงขีดจำกัด $MAX_AGENT_STEPS ขั้น")
+            return
+        }
+        activePlan = listOf(command)
+        activePlanIndex = 0
+        planExecutingStep = false
+        planWaitingForConfirmation = false
+        screenHandler.removeCallbacks(planAdvanceRunnable)
+        screenHandler.postDelayed(planAdvanceRunnable, PLAN_START_DELAY_MS)
+    }
+
+    private fun finishAdaptiveAgent(message: String) {
+        if (!adaptiveAgent || activePlan == null) return
+        clearActivePlan()
+        setStatus(message.ifBlank { "RAY หยุดแผนงานแล้ว" })
     }
 
     private fun registerControlReceiver() {
@@ -544,6 +614,13 @@ class RayAccessibilityService : AccessibilityService() {
                             setStatus("ยังไม่เข้าใจคำสั่งนี้: \"$command\" · ลองเปิดแอป อ่านหน้าจอ แตะ พิมพ์ หรือเลื่อน")
                         }
                     }
+                    RayControlContract.ACTION_AGENT_COMMAND -> {
+                        val command = intent.getStringExtra(RayControlContract.EXTRA_TEXT).orEmpty()
+                        if (command.isNotBlank()) acceptAdaptiveAgentCommand(command)
+                    }
+                    RayControlContract.ACTION_AGENT_DONE -> {
+                        finishAdaptiveAgent(intent.getStringExtra(RayControlContract.EXTRA_TEXT).orEmpty())
+                    }
                     RayControlContract.ACTION_SCREEN_MONITORING_STATUS -> {
                         val enabled = intent.getBooleanExtra(RayControlContract.EXTRA_ENABLED, false)
                         if (enabled) scheduleScreenRead(force = true) else {
@@ -558,6 +635,8 @@ class RayAccessibilityService : AccessibilityService() {
         val filter = IntentFilter().apply {
             addAction(RayControlContract.ACTION_COMMAND)
             addAction(RayControlContract.ACTION_PLAN)
+            addAction(RayControlContract.ACTION_AGENT_COMMAND)
+            addAction(RayControlContract.ACTION_AGENT_DONE)
             addAction(RayControlContract.ACTION_SCREEN_MONITORING_STATUS)
         }
         ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)

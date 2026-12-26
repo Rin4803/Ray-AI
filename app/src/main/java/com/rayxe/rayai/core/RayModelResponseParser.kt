@@ -6,6 +6,7 @@ sealed interface RayModelOutput {
     data class Text(val content: String) : RayModelOutput
     data class DeviceAction(val command: String) : RayModelOutput
     data class TaskPlan(val goal: String, val commands: List<String>) : RayModelOutput
+    data class AgentDone(val message: String) : RayModelOutput
 }
 
 /**
@@ -16,9 +17,14 @@ sealed interface RayModelOutput {
 object RayModelResponseParser {
     private val planBlock = Regex("""(?is)<RAY_PLAN>\s*(\{.*})\s*</RAY_PLAN>""")
     private val actionBlock = Regex("""(?is)<RAY_ACTION>\s*(\{.*?})\s*</RAY_ACTION>""")
+    private val doneBlock = Regex("""(?is)<RAY_DONE>\s*(.*?)\s*</RAY_DONE>""")
 
     fun parse(raw: String): RayModelOutput {
         val visible = raw.replace(Regex("(?is)<think>.*?</think>"), "").trim()
+        val doneMatch = doneBlock.find(visible)
+        if (doneMatch != null) {
+            return RayModelOutput.AgentDone(doneMatch.groupValues[1].trim().ifBlank { "งานนี้เสร็จแล้ว" })
+        }
 
         val planMatch = planBlock.find(visible)
         if (planMatch != null) return parsePlan(planMatch.groupValues[1])

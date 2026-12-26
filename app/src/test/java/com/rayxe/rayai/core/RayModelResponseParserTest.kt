@@ -74,6 +74,11 @@ class RayModelResponseParserTest {
         assertTrue(output is RayModelOutput.Text)
     }
 
+    @Test fun parsesAgentCompletionMessage() {
+        val output = RayModelResponseParser.parse("<RAY_DONE>ฉันทำงานนี้เสร็จแล้ว</RAY_DONE>")
+        assertEquals(RayModelOutput.AgentDone("ฉันทำงานนี้เสร็จแล้ว"), output)
+    }
+
     @Test fun rejectsPlansLongerThanSixSteps() {
         val steps = (1..7).joinToString(",") { """{"action":"back"}""" }
         val output = RayModelResponseParser.parse(
