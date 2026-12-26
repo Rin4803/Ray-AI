@@ -566,7 +566,10 @@ private fun SettingsScreen(
                 Switch(checked = screenMonitoringEnabled, onCheckedChange = onScreenMonitoringChanged)
             }
         }
-        Text("สถานะไมโครโฟน: $speechStatus", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            "สถานะไมโครโฟน: ${if (voiceListeningEnabled) "กำลังฟังต่อเนื่อง" else "ปิดอยู่"}",
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         Text("สถานะเสียงพูด: $voiceStatus", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Button(onClick = onTestVoice) { Text("ทดลองเสียงภาษาไทย") }
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
