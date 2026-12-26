@@ -85,7 +85,7 @@ private fun shouldAttachScreenContext(input: String): Boolean {
     return listOf(
         "หน้าจอ", "บนจอ", "ปุ่ม", "แตะ", "กด", "พิมพ์", "ช่อง", "ในแอป",
         "แอปที่เปิด", "อ่านให้", "อ่านตรง", "อยู่ตรงไหน", "ช่วยดู", "ภาพนี้"
-    ).any(value::contains)
+    ).any { marker -> value.contains(marker) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
