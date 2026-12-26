@@ -9,7 +9,8 @@ class RayCommandParserTest {
         val phrases = listOf(
             "เปิด YouTube", "เข้า YouTube", "เข้าไป YouTube",
             "ไปที่ YouTube", "เปลี่ยนไป YouTube", "สลับเข้า YouTube",
-            "เปิด YouTube ให้หน่อย"
+            "เปิด YouTube ให้หน่อย", "เปิดYouTube", "เรียก YouTube",
+            "ช่วยเปิด YouTube", "เปลี่ยนไปยัง YouTube", "กลับไปที่ YouTube"
         )
         phrases.forEach { phrase ->
             assertEquals(RayDeviceCommand.OpenApp("YouTube"), RayCommandParser.parse(phrase))
@@ -41,6 +42,8 @@ class RayCommandParserTest {
 
     @Test fun recognizesTikTokRequestsInThaiAndEnglish() {
         assertEquals(RayDeviceCommand.OpenApp("TikTok"), RayCommandParser.parse("เปิด TikTok"))
+        assertEquals(RayDeviceCommand.OpenApp("TikTok"), RayCommandParser.parse("เปิดTikTok"))
+        assertEquals(RayDeviceCommand.OpenApp("TikTok"), RayCommandParser.parse("สั่งให้เปิดแอปTikTok"))
         assertEquals(RayDeviceCommand.OpenApp("ติ๊กต็อก"), RayCommandParser.parse("เข้า ติ๊กต็อก"))
         assertEquals(RayDeviceCommand.OpenApp("ติ๊กต๊อก"), RayCommandParser.parse("เปิด ติ๊กต๊อก ให้หน่อย"))
     }

@@ -1116,30 +1116,18 @@ class RayAccessibilityService : AccessibilityService() {
         }
 
         if (matches.isEmpty()) {
-            setStatus("ไม่พบแอปที่เปิดได้ใน Launcher · ตรวจว่าแอปติดตั้งอยู่และไม่ถูกปิดใช้งาน")
+            if (launchKnownPackage(query)) return
+            setStatus("ไม่พบแอปที่เปิดได้ใน Launcher · ตรวจว่าแอปติดตั้งอยู่ เปิดใช้งานอยู่ และ Android แสดงแอปนี้ในรายการที่เปิดได้")
             return
         }
 
-        val aliases = aliasesForAppQuery(query)
         val ranked = matches.mapNotNull { candidate ->
-            val label = normalizeAppToken(candidate.label)
-            val pkg = candidate.packageName.lowercase(Locale.ROOT)
-            val score = when {
-                label == requested -> 120
-                pkg == query.lowercase(Locale.ROOT) -> 115
-                aliases.contains(label) -> 110
-                aliases.any { alias -> alias.contains(".") && pkg == alias } -> 108
-                label.contains(requested) -> 90
-                requested.contains(label) && label.length >= 3 -> 82
-                aliases.any { alias -> !alias.contains(".") && label.contains(alias) } -> 78
-                pkg.contains(requested) -> 70
-                aliases.any { alias -> alias.contains(".") && pkg.contains(alias) } -> 68
-                else -> 0
-            }
+            val score = RayAppAliases.score(query, candidate.label, candidate.packageName)
             if (score > 0) candidate to score else null
         }.sortedByDescending { it.second }
 
         if (ranked.isEmpty()) {
+            if (launchKnownPackage(query)) return
             val nearby = matches
                 .map { it.label }
                 .filter { label ->
@@ -1178,6 +1166,40 @@ class RayAccessibilityService : AccessibilityService() {
         } catch (error: RuntimeException) {
             setStatus("เปิด ${candidate.label} ไม่สำเร็จ: ${error.message ?: "Android ปฏิเสธการเปิดแอป"}")
         }
+    }
+
+
+    /**
+     * Fallback for well-known packages whose launcher label is localized or unusual.
+     * The manifest declares these packages under <queries>; Android still decides whether
+     * the package is installed and exposes a launcher activity.
+     */
+    private fun launchKnownPackage(query: String): Boolean {
+        for (packageName in RayAppAliases.packagesFor(query)) {
+            val launchIntent = try {
+                packageManager.getLaunchIntentForPackage(packageName)
+            } catch (_: RuntimeException) {
+                null
+            } ?: continue
+
+            val label = runCatching {
+                packageManager.getApplicationLabel(
+                    packageManager.getApplicationInfo(packageName, 0)
+                ).toString()
+            }.getOrDefault(query)
+
+            try {
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                startActivity(launchIntent)
+                setStatus("กำลังเปิด $label")
+                hidePanel(cancelTask = false)
+                return true
+            } catch (error: RuntimeException) {
+                setStatus("เปิด $label ไม่สำเร็จ: ${error.message ?: "Android ปฏิเสธการเปิดแอป"}")
+                return true
+            }
+        }
+        return false
     }
 
     private fun askForConfirmation(message: String) {

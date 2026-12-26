@@ -82,9 +82,11 @@ object RayCommandParser {
         val openTarget = afterPrefix(
             input,
             listOf(
-                "เปลี่ยนเข้า", "เปลี่ยนไป", "สลับเข้า", "สลับไป",
-                "เปลี่ยนแอปไปที่", "เปลี่ยนแอปไป", "เข้าไป", "เข้า",
-                "ไปที่", "เปิดแอป", "เปิดเกม", "เปิด", "switch to", "go to", "open app", "launch", "open"
+                "สั่งให้เปิดแอป", "ช่วยเปิด", "เปลี่ยนแอปไปที่", "เปลี่ยนแอปไป",
+                "เปลี่ยนไปยัง", "สลับไปยัง", "เปลี่ยนเข้า", "เปลี่ยนไป", "สลับเข้า", "สลับไป",
+                "เข้าไปที่", "กลับไปที่", "เข้าแอป", "เปิดแอปพลิเคชัน", "เปิดแอป", "เปิดเกม",
+                "เรียกแอป", "เรียก", "ย้ายไป", "เข้าไป", "เข้า", "กลับไป", "ไปที่", "ไปยัง",
+                "เปิด", "switch to", "go to", "open app", "launch", "open"
             )
         )
         if (openTarget != null && openTarget.isNotBlank()) return RayDeviceCommand.OpenApp(openTarget)
@@ -106,9 +108,12 @@ object RayCommandParser {
 
     private fun afterPrefix(value: String, prefixes: List<String>): String? {
         for (prefix in prefixes.sortedByDescending { it.length }) {
-            if (value.startsWith("$prefix ", ignoreCase = true)) {
-                return value.substring(prefix.length).trim()
-            }
+            if (!value.startsWith(prefix, ignoreCase = true)) continue
+            val remainder = value.substring(prefix.length)
+            val isEnglishPrefix = prefix.any { it.code in 65..90 || it.code in 97..122 }
+            if (isEnglishPrefix && remainder.firstOrNull()?.isWhitespace() != true) continue
+            val target = remainder.trim()
+            if (target.isNotBlank()) return target
         }
         return null
     }
