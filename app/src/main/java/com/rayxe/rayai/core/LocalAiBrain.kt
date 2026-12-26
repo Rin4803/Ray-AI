@@ -45,15 +45,15 @@ data class LocalAiState(
     val error: String? = null
 )
 
-/** Local-only LLM manager. The model is stored outside the APK and runs on CPU. */
+/** Local-only LLM manager. It prefers GPU and falls back to CPU if the device driver cannot initialize it. */
 class LocalAiBrain(context: Context) : AutoCloseable {
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val downloadManager = app.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-    private val modelFile = File(
-        app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: app.filesDir,
-        MODEL_FILENAME
-    )
+    private val modelDirectory =
+        app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: app.filesDir
+    private val modelFile = File(modelDirectory, MODEL_FILENAME)
+    private val legacyModelFile = File(modelDirectory, LEGACY_MODEL_FILENAME)
     private val handler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "ray-local-ai").apply { isDaemon = true }
@@ -68,6 +68,9 @@ class LocalAiBrain(context: Context) : AutoCloseable {
     private var engine: Engine? = null
     private var conversation: Conversation? = null
     private var loadedPath: String? = null
+    private var activeBackend: String = "CPU"
+    private var activeHistory: List<ChatMessage> = emptyList()
+    private var activeMemories: List<String> = emptyList()
     private var verificationRunning = false
     @Volatile private var closed = false
 
@@ -147,9 +150,11 @@ class LocalAiBrain(context: Context) : AutoCloseable {
                 if (!closed) {
                     if (result.isSuccess) {
                         prefs.edit().putString(KEY_VERIFIED_SHA256, MODEL_SHA256).apply()
+                        // Retire the larger INT8 file only after the INT4 replacement passes SHA-256.
+                        runCatching { if (legacyModelFile.exists()) legacyModelFile.delete() }
                         mutableState.value = LocalAiState(
                             modelAvailable = true,
-                            status = "ตรวจสอบไฟล์โมเดลผ่านแล้ว · พร้อมโหลดสมอง AI"
+                            status = "ตรวจสอบโมเดล INT4 ผ่านแล้ว · พร้อมโหลดสมอง AI"
                         )
                     } else {
                         prefs.edit().remove(KEY_VERIFIED_SHA256).apply()
@@ -192,7 +197,7 @@ class LocalAiBrain(context: Context) : AutoCloseable {
             val request = DownloadManager.Request(Uri.parse(MODEL_URL))
                 .setTitle("RAY AI · ดาวน์โหลดสมอง AI")
                 .setDescription(
-                    if (allowMetered) "Qwen3-0.6B · ใช้ข้อมูลได้ประมาณ 614 MB"
+                    if (allowMetered) "Qwen3-0.6B · ใช้ข้อมูลได้ประมาณ 345 MB"
                     else "Qwen3-0.6B · ประมาณ 614 MB · รอ Wi-Fi"
                 )
                 .setAllowedOverMetered(allowMetered)
@@ -345,68 +350,52 @@ class LocalAiBrain(context: Context) : AutoCloseable {
             mutex.withLock {
                 if (conversation != null && loadedPath == modelFile.absolutePath) {
                     mutableState.update {
-                        it.copy(ready = true, loading = false, status = "สมอง AI พร้อมใช้งานแบบออฟไลน์", error = null)
+                        it.copy(
+                            ready = true,
+                            loading = false,
+                            status = "สมอง AI พร้อมใช้งานแบบออฟไลน์ · ใช้ $activeBackend",
+                            error = null
+                        )
                     }
                     return@withLock
                 }
 
-                releaseModel()
                 mutableState.update {
                     it.copy(
                         modelAvailable = true,
                         loading = true,
                         ready = false,
                         busy = false,
-                        status = "กำลังโหลดสมอง AI ในเครื่อง...",
+                        status = "กำลังโหลดสมอง AI และตรวจสอบ GPU...",
                         error = null
                     )
                 }
 
-                var candidate: Engine? = null
-                var initialized = false
                 try {
-                    candidate = Engine(
-                        EngineConfig(
-                            modelPath = modelFile.absolutePath,
-                            backend = Backend.CPU(threadCount = 4),
-                            maxNumTokens = MODEL_CONTEXT_TOKENS,
-                            cacheDir = app.cacheDir.absolutePath
-                        )
-                    )
-                    candidate.initialize()
-                    initialized = true
-
-                    val initialMessages = history.takeLast(MAX_HISTORY_MESSAGES).mapNotNull { message ->
-                        val boundedContent = message.content.take(MAX_HISTORY_MESSAGE_CHARS)
-                        when (message.role) {
-                            "user" -> Message.user(boundedContent)
-                            "assistant" -> Message.model(boundedContent)
-                            else -> null
+                    activeHistory = history.takeLast(MAX_HISTORY_MESSAGES)
+                    activeMemories = memories.takeLast(MAX_MEMORY_ITEMS)
+                    val forceCpu = prefs.getBoolean(KEY_FORCE_CPU, false)
+                    if (forceCpu) {
+                        initializeWithBackend(activeHistory, activeMemories, Backend.CPU(threadCount = 4), "CPU")
+                    } else {
+                        try {
+                            initializeWithBackend(activeHistory, activeMemories, Backend.GPU(), "GPU")
+                        } catch (gpuError: Throwable) {
+                            if (gpuError is kotlinx.coroutines.CancellationException) throw gpuError
+                            prefs.edit().putBoolean(KEY_FORCE_CPU, true).apply()
+                            initializeWithBackend(activeHistory, activeMemories, Backend.CPU(threadCount = 4), "CPU")
                         }
                     }
-                    val conversationConfig = ConversationConfig(
-                        systemInstruction = Contents.of(buildSystemInstruction(memories)),
-                        initialMessages = initialMessages,
-                        samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.65),
-                        thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0),
-                        maxOutputToken = DEFAULT_MAX_OUTPUT_TOKENS
-                    )
-                    val loadedConversation = candidate.createConversation(conversationConfig)
-                    engine = candidate
-                    conversation = loadedConversation
-                    loadedPath = modelFile.absolutePath
-                    candidate = null
                     mutableState.update {
                         it.copy(
                             modelAvailable = true,
                             loading = false,
                             ready = true,
-                            status = "สมอง AI พร้อมแล้ว · ใช้งานออฟไลน์บนเครื่อง",
+                            status = "สมอง AI พร้อมแล้ว · ใช้ $activeBackend · ใช้งานออฟไลน์",
                             error = null
                         )
                     }
                 } catch (error: Throwable) {
-                    if (initialized) runCatching { candidate?.close() }
                     mutableState.update {
                         it.copy(
                             modelAvailable = true,
@@ -418,6 +407,59 @@ class LocalAiBrain(context: Context) : AutoCloseable {
                     }
                 }
             }
+        }
+    }
+
+    private fun createConversationConfig(
+        history: List<ChatMessage>,
+        memories: List<String>
+    ): ConversationConfig {
+        val initialMessages = history.takeLast(MAX_HISTORY_MESSAGES).mapNotNull { message ->
+            val boundedContent = message.content.take(MAX_HISTORY_MESSAGE_CHARS)
+            when (message.role) {
+                "user" -> Message.user(boundedContent)
+                "assistant" -> Message.model(boundedContent)
+                else -> null
+            }
+        }
+        return ConversationConfig(
+            systemInstruction = Contents.of(buildSystemInstruction(memories)),
+            initialMessages = initialMessages,
+            samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.65),
+            thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0),
+            maxOutputToken = DEFAULT_MAX_OUTPUT_TOKENS
+        )
+    }
+
+    private suspend fun initializeWithBackend(
+        history: List<ChatMessage>,
+        memories: List<String>,
+        backend: Backend,
+        backendLabel: String
+    ) {
+        releaseModel()
+        var candidate: Engine? = null
+        try {
+            candidate = Engine(
+                EngineConfig(
+                    modelPath = modelFile.absolutePath,
+                    backend = backend,
+                    maxNumTokens = MODEL_CONTEXT_TOKENS,
+                    cacheDir = app.cacheDir.absolutePath
+                )
+            )
+            candidate.initialize()
+            val loadedConversation = candidate.createConversation(
+                createConversationConfig(history, memories)
+            )
+            engine = candidate
+            conversation = loadedConversation
+            loadedPath = modelFile.absolutePath
+            activeBackend = backendLabel
+            candidate = null
+        } catch (error: Throwable) {
+            if (candidate != null) runCatching { candidate.close() }
+            throw error
         }
     }
 
@@ -436,7 +478,8 @@ class LocalAiBrain(context: Context) : AutoCloseable {
                     handler.post { onComplete(Result.failure(IllegalStateException("สมอง AI ยังไม่พร้อม"))) }
                     return@withLock
                 }
-                mutableState.update { it.copy(busy = true, status = "RAY กำลังคิด...") }
+                activeMemories = currentMemories.takeLast(MAX_MEMORY_ITEMS)
+                mutableState.update { it.copy(busy = true, status = "RAY กำลังคิด · $activeBackend...") }
                 try {
                     val contextParts = mutableListOf<String>()
                     if (screenContext.isNotBlank()) {
@@ -463,26 +506,47 @@ class LocalAiBrain(context: Context) : AutoCloseable {
                         else -> DEFAULT_MAX_OUTPUT_TOKENS
                     }
                     var chunkCount = 0
-                    activeConversation.sendMessageAsync(
-                        prompt,
-                        extraContext = mapOf("enable_thinking" to false),
-                        maxOutputToken = outputLimit,
-                        thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0)
-                    ).collect { chunk ->
-                        response.append(chunk.toString())
-                        chunkCount += 1
-                        if (chunkCount % STREAM_UPDATE_EVERY_CHUNKS == 0) {
-                            val partial = response.toString()
-                            handler.post { onProgress(partial) }
+                    suspend fun generateFrom(target: Conversation) {
+                        target.sendMessageAsync(
+                            prompt,
+                            extraContext = mapOf("enable_thinking" to false),
+                            maxOutputToken = outputLimit,
+                            thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0)
+                        ).collect { chunk ->
+                            response.append(chunk.toString())
+                            chunkCount += 1
+                            if (chunkCount % STREAM_UPDATE_EVERY_CHUNKS == 0) {
+                                val partial = response.toString()
+                                handler.post { onProgress(partial) }
+                            }
                         }
                     }
+                    try {
+                        generateFrom(activeConversation)
+                    } catch (gpuError: Throwable) {
+                        if (gpuError is kotlinx.coroutines.CancellationException || activeBackend != "GPU") {
+                            throw gpuError
+                        }
+                        response.setLength(0)
+                        chunkCount = 0
+                        handler.post { onProgress("ไดรเวอร์ GPU ไม่รองรับการประมวลผลนี้ · กำลังเปลี่ยนเป็น CPU") }
+                        prefs.edit().putBoolean(KEY_FORCE_CPU, true).apply()
+                        initializeWithBackend(activeHistory, activeMemories, Backend.CPU(threadCount = 4), "CPU")
+                        val cpuConversation = conversation
+                            ?: throw IllegalStateException("ไม่สามารถเริ่มสมอง AI บน CPU ได้")
+                        generateFrom(cpuConversation)
+                    }
                     val answer = removePrivateReasoning(response.toString()).trim()
+                    activeHistory = (
+                        activeHistory + ChatMessage("user", boundedQuestion) +
+                            ChatMessage("assistant", answer)
+                        ).takeLast(MAX_HISTORY_MESSAGES)
                     handler.post {
                         if (answer.isNotBlank()) onProgress(answer)
                         onComplete(Result.success(answer))
                     }
                     mutableState.update {
-                        it.copy(busy = false, status = "สมอง AI พร้อมใช้งานแบบออฟไลน์", error = null)
+                        it.copy(busy = false, status = "สมอง AI พร้อมใช้งานแบบออฟไลน์ · ใช้ $activeBackend", error = null)
                     }
                 } catch (error: Throwable) {
                     mutableState.update {
@@ -507,7 +571,11 @@ class LocalAiBrain(context: Context) : AutoCloseable {
         scope.launch {
             mutex.withLock {
                 releaseModel()
-                val deleted = runCatching { !modelFile.exists() || modelFile.delete() }.getOrDefault(false)
+                val deleted = runCatching {
+                    val currentDeleted = !modelFile.exists() || modelFile.delete()
+                    val legacyDeleted = !legacyModelFile.exists() || legacyModelFile.delete()
+                    currentDeleted && legacyDeleted
+                }.getOrDefault(false)
                 mutableState.value = LocalAiState(
                     modelAvailable = false,
                     status = if (deleted) "โมเดล AI ถูกลบแล้ว" else "ลบไฟล์โมเดลไม่สำเร็จ",
@@ -590,18 +658,20 @@ class LocalAiBrain(context: Context) : AutoCloseable {
     }
 
     companion object {
-        const val MODEL_FILENAME = "Qwen3-0.6B.litertlm"
-        const val MODEL_SIZE_LABEL = "ประมาณ 614 MB (586 MiB)"
+        const val MODEL_FILENAME = "Qwen3-0.6B-INT4.litertlm"
+        const val MODEL_SIZE_LABEL = "ประมาณ 345 MB (328 MiB)"
         const val MODEL_URL =
-            "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B.litertlm"
+            "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm"
+        private const val LEGACY_MODEL_FILENAME = "Qwen3-0.6B.litertlm"
 
         private const val PREFS_NAME = "ray_local_ai"
         private const val KEY_DOWNLOAD_ID = "model_download_id"
         private const val KEY_ALLOW_METERED = "allow_metered_download"
         private const val KEY_VERIFIED_SHA256 = "verified_model_sha256"
+        private const val KEY_FORCE_CPU = "force_cpu_backend"
         private const val NO_DOWNLOAD = -1L
-        const val MODEL_SIZE_BYTES = 613_722_264L
-        const val MODEL_SHA256 = "c5f39b4191926786c3e6668b62af4d6eb15248dfc7a5348252a9b406f33f2108"
+        const val MODEL_SIZE_BYTES = 344_686_592L
+        const val MODEL_SHA256 = "96491bb0f78fa68098bf8f1d3628194c97041aff7894f8cc29303b3acdb877a9"
         private const val POLL_INTERVAL_MS = 1000L
         private const val MAX_HISTORY_MESSAGES = 4
         private const val MAX_HISTORY_MESSAGE_CHARS = 420

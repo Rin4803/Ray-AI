@@ -10,8 +10,8 @@ android {
         applicationId = "com.rayxe.rayai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.10.3"
+        versionCode = 14
+        versionName = "0.10.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a"))
@@ -30,8 +30,8 @@ kotlin {
     }
 }
 dependencies {
-    // LiteRT-LM is pinned to the Qwen3-compatible version; the model is downloaded separately.
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
+    // The external-weight INT4 model's Android GPU path requires LiteRT-LM 0.19.0 or newer.
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
     // Bundled on-device image labeling model; no cloud image upload or per-image API call.

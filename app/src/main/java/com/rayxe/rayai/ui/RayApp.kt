@@ -813,7 +813,7 @@ private fun SettingsScreen(
             ) {
                 Text("สมอง AI ในเครื่อง", fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Qwen3-0.6B · ดาวน์โหลดครั้งแรกประมาณ 614 MB · ปิดโหมดคิดยาวสำหรับการตอบทั่วไปและจำกัดความยาวคำตอบเพื่อให้ตอบเร็วขึ้น · ใช้งานออฟไลน์ได้",
+                    "Qwen3-0.6B INT4 · ดาวน์โหลดประมาณ 345 MB · ใช้ GPU ก่อนและสลับ CPU อัตโนมัติเมื่อไดรเวอร์ไม่รองรับ · ใช้งานออฟไลน์ได้",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(localAiState.status, color = MaterialTheme.colorScheme.secondary)
@@ -921,7 +921,7 @@ private fun SettingsScreen(
             title = { Text("ดาวน์โหลดผ่านเครือข่ายปัจจุบัน?") },
             text = {
                 Text(
-                    "ไฟล์โมเดลมีขนาดประมาณ 614 MB หากกำลังใช้ข้อมูลมือถือจะใช้ดาต้าปริมาณมากและอาจมีค่าใช้จ่าย ยืนยันเพื่ออนุญาตให้ RAY ดาวน์โหลดผ่าน Wi-Fi หรือข้อมูลมือถือที่เชื่อมต่ออยู่"
+                    "ไฟล์โมเดลมีขนาดประมาณ 345 MB หากกำลังใช้ข้อมูลมือถือจะใช้ดาต้าปริมาณมากและอาจมีค่าใช้จ่าย ยืนยันเพื่ออนุญาตให้ RAY ดาวน์โหลดผ่าน Wi-Fi หรือข้อมูลมือถือที่เชื่อมต่ออยู่"
                 )
             },
             confirmButton = {
@@ -939,7 +939,7 @@ private fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showDeleteModelDialog = false },
             title = { Text("ลบโมเดล AI ออกจากเครื่อง?") },
-            text = { Text("ไฟล์โมเดลประมาณ 586 MB จะถูกลบ แชตและความจำของคุณจะยังคงอยู่") },
+            text = { Text("ไฟล์โมเดล INT4 ประมาณ 328 MiB และไฟล์รุ่นเก่าที่เหลืออยู่จะถูกลบ แชตและความจำของคุณจะยังคงอยู่") },
             confirmButton = {
                 TextButton(onClick = { onDeleteLocalAi(); showDeleteModelDialog = false }) { Text("ลบโมเดล") }
             },

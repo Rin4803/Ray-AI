@@ -44,6 +44,8 @@
         android:label="RAY AI"
         android:supportsRtl="true"
         android:theme="@style/Theme.RayAI">
+        <uses-native-library android:name="libvndksupport.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
         <service
             android:name=".voice.RayVoiceService"
             android:exported="false"
