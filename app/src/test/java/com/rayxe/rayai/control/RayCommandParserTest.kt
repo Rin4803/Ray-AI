@@ -29,6 +29,7 @@ class RayCommandParserTest {
         assertEquals(RayDeviceCommand.TapSelectedRegion, RayCommandParser.parse("tap selected region"))
         assertEquals(RayDeviceCommand.Type("สวัสดี"), RayCommandParser.parse("พิมพ์ สวัสดี"))
         assertEquals(RayDeviceCommand.Type("เพลงที่ชอบ", "ค้นหา"), RayCommandParser.parse("พิมพ์เพลงที่ชอบในช่องค้นหา"))
+        assertEquals(RayDeviceCommand.Type("เพลงที่ชอบ", "ค้นหา"), RayCommandParser.parse("พิมพ์ เพลงที่ชอบ ในช่อง ค้นหา"))
         assertEquals(RayDeviceCommand.Type("hello world", "search"), RayCommandParser.parse("type hello world in search"))
     }
 

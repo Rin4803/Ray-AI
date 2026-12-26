@@ -507,6 +507,9 @@ class RayAccessibilityService : AccessibilityService() {
         confirmArea = null
         confirmText = null
         screenToggleButton = null
+        appPickerContainer = null
+        appPickerList = null
+        appPickerCandidates = emptyList()
     }
 
     private fun removeOverlay(view: View?) {

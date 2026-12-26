@@ -84,7 +84,7 @@ object RayCommandParser {
         if (tapTarget != null) return tapTarget.takeIf { it.isNotBlank() }?.let(RayDeviceCommand::Tap)
 
         val thaiFieldMatch = Regex(
-            """^(?:พิมพ์|ใส่ข้อความ|เขียนว่า)\\s*(.+?)\\s+(?:ลง)?ใน(?:ช่อง|กล่อง)\\s*(.+)$"""
+            """^(?:พิมพ์|ใส่ข้อความ|เขียนว่า)\s*(.+?)\s*(?:ลง)?ใน(?:ช่อง|กล่อง)\s*(.+)$"""
         ).find(input)
         if (thaiFieldMatch != null) {
             val value = thaiFieldMatch.groupValues[1].trim()
@@ -92,7 +92,7 @@ object RayCommandParser {
             if (value.isNotBlank() && field.isNotBlank()) return RayDeviceCommand.Type(value, field)
         }
         val englishFieldMatch = Regex(
-            """^type\\s+(.+?)\\s+(?:in|into)\\s+(.+)$""",
+            """^type\s+(.+?)\s+(?:in|into)\s+(.+)$""",
             RegexOption.IGNORE_CASE
         ).find(input)
         if (englishFieldMatch != null) {
