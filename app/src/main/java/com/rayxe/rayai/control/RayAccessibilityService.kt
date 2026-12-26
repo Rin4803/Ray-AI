@@ -100,6 +100,7 @@ class RayAccessibilityService : AccessibilityService() {
     companion object {
         private const val MIN_PLAN_STEPS = 2
         private const val MAX_PLAN_STEPS = 6
+        private const val MAX_AGENT_STEPS = 10
         private const val MAX_GOAL_CHARS = 160
         private const val PLAN_START_DELAY_MS = 250L
         private const val STEP_DELAY_MS = 650L
