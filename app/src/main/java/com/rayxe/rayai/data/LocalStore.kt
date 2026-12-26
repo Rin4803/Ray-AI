@@ -52,7 +52,7 @@ class LocalStore(context: Context) {
     }
 
     var voiceOutputEnabled: Boolean
-        get() = preferences.getBoolean(KEY_VOICE_OUTPUT, true)
+        get() = preferences.getBoolean(KEY_VOICE_OUTPUT, false)
         set(value) { preferences.edit().putBoolean(KEY_VOICE_OUTPUT, value).apply() }
 
     fun clearMessages() {

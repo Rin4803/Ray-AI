@@ -1,6 +1,8 @@
 package com.rayxe.rayai.ui
 
 import android.Manifest
+import android.content.Intent
+import android.provider.Settings
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -53,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.rayxe.rayai.control.RayAccessibilityService
 import com.rayxe.rayai.core.AssistantEngine
 import com.rayxe.rayai.data.ChatMessage
 import com.rayxe.rayai.data.LocalStore
@@ -82,6 +85,7 @@ fun RayApp() {
     val memories = remember { mutableStateListOf<SavedMemory>().apply { addAll(store.loadMemories()) } }
     var selectedTab by remember { mutableStateOf(RayTab.CHAT) }
     var voiceOutputEnabled by remember { mutableStateOf(store.voiceOutputEnabled) }
+    var accessibilityEnabled by remember { mutableStateOf(RayAccessibilityService.isEnabled(context)) }
     var draft by remember { mutableStateOf("") }
     var speechStatus by remember { mutableStateOf("ไมโครโฟนปิดอยู่") }
     var speechOutputStatus by remember { mutableStateOf("กำลังเตรียมระบบเสียง...") }
@@ -101,6 +105,14 @@ fun RayApp() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) speechInput.start() else speechStatus = "ไม่ได้รับอนุญาตให้ใช้ไมโครโฟน"
+    }
+
+    fun openAccessibilitySettings() {
+        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+    }
+
+    fun refreshAccessibilityStatus() {
+        accessibilityEnabled = RayAccessibilityService.isEnabled(context)
     }
 
     fun startListening() {
@@ -163,7 +175,12 @@ fun RayApp() {
                 onRemove = { item -> store.removeMemory(item.id); memories.remove(item) },
                 modifier = Modifier.padding(padding)
             )
-            RayTab.SKILLS -> SkillsScreen(Modifier.padding(padding))
+            RayTab.SKILLS -> SkillsScreen(
+                accessibilityEnabled = accessibilityEnabled,
+                onOpenAccessibilitySettings = ::openAccessibilitySettings,
+                onRefreshAccessibilityStatus = ::refreshAccessibilityStatus,
+                modifier = Modifier.padding(padding)
+            )
             RayTab.SETTINGS -> SettingsScreen(
                 voiceOutputEnabled = voiceOutputEnabled,
                 onVoiceOutputChanged = {
@@ -173,6 +190,9 @@ fun RayApp() {
                 },
                 voiceStatus = speechOutputStatus,
                 onTestVoice = { speechOutput.speak("สวัสดี ฉันคือ RAY AI นี่คือการทดสอบเสียงภาษาไทย") },
+                accessibilityEnabled = accessibilityEnabled,
+                onOpenAccessibilitySettings = ::openAccessibilitySettings,
+                onRefreshAccessibilityStatus = ::refreshAccessibilityStatus,
                 onClearChat = {
                     messages.clear()
                     store.clearMessages()
@@ -296,7 +316,12 @@ private fun MemoryScreen(
 }
 
 @Composable
-private fun SkillsScreen(modifier: Modifier = Modifier) {
+private fun SkillsScreen(
+    accessibilityEnabled: Boolean,
+    onOpenAccessibilitySettings: () -> Unit,
+    onRefreshAccessibilityStatus: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val skills = listOf(
         "สนทนาออฟไลน์" to "พร้อมใช้งาน · ตอบด้วยกฎพื้นฐาน ไม่ใช่ LLM",
         "ความจำในเครื่อง" to "พร้อมใช้งาน · บันทึกและลบข้อมูลได้",
@@ -305,12 +330,26 @@ private fun SkillsScreen(modifier: Modifier = Modifier) {
         "ค้นเว็บและข่าวสด" to "ยังไม่เปิดใช้",
         "แปลข้อความบนหน้าจอ" to "ยังไม่เปิดใช้",
         "คำปลุก Hey RAY" to "ยังไม่เปิดใช้ · ต้องออกแบบตามข้อจำกัดแบตเตอรี่และไมโครโฟนของ Android",
-        "ควบคุมแอปอื่น" to "ยังไม่เปิดใช้ · ต้องขอสิทธิ์อย่างชัดเจนและทดสอบทีละกรณี"
+        "ควบคุมแอปอื่น" to if (accessibilityEnabled) "เปิดใช้งานแล้ว · ใช้แถบ RAY ลอยบนหน้าจอ" else "ยังปิดอยู่ · ต้องเปิดสิทธิ์ Accessibility ด้วยตนเอง"
     )
     Column(modifier = modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Skills", style = MaterialTheme.typography.headlineSmall)
         Text("แต่ละความสามารถจะเปิดแยกกันได้ และต้องระบุสิทธิ์ที่ต้องใช้ก่อนเริ่มทำงาน",
             color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("ควบคุมแอปอื่น", fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (accessibilityEnabled) "สิทธิ์เปิดอยู่ · แตะฟอง RAY ที่ลอยอยู่เหนือแอปอื่นเพื่อสั่งงาน"
+                    else "ยังไม่ได้เปิดสิทธิ์ · RAY จะอ่านหน้าจอและแตะปุ่มได้เฉพาะเมื่อคุณเปิดสิทธิ์นี้และสั่งงานเอง",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onOpenAccessibilitySettings) { Text("ตั้งค่าสิทธิ์") }
+                    TextButton(onClick = onRefreshAccessibilityStatus) { Text("ตรวจสอบ") }
+                }
+            }
+        }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(skills) { (name, detail) ->
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
@@ -329,6 +368,9 @@ private fun SkillsScreen(modifier: Modifier = Modifier) {
 private fun SettingsScreen(
     voiceOutputEnabled: Boolean, onVoiceOutputChanged: (Boolean) -> Unit,
     voiceStatus: String, onTestVoice: () -> Unit,
+    accessibilityEnabled: Boolean,
+    onOpenAccessibilitySettings: () -> Unit,
+    onRefreshAccessibilityStatus: () -> Unit,
     onClearChat: () -> Unit, modifier: Modifier = Modifier
 ) {
     var showClearDialog by remember { mutableStateOf(false) }
@@ -358,6 +400,24 @@ private fun SettingsScreen(
         }
         Text("สถานะเสียง: $voiceStatus", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Button(onClick = onTestVoice) { Text("ทดลองเสียงภาษาไทย") }
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("สิทธิ์ควบคุมแอปอื่น", fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (accessibilityEnabled) "เปิดใช้งานแล้ว · จะมีฟอง RAY ลอยบนแอปอื่น"
+                    else "ปิดอยู่ · ต้องเปิดเองใน Android Accessibility Settings",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    "สิทธิ์นี้อ่านข้อความบนหน้าจอและแตะหรือพิมพ์แทนคุณได้ อย่าเปิดให้แอปที่ไม่ไว้วางใจ และปิดสิทธิ์ได้ทุกเมื่อ",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onOpenAccessibilitySettings) { Text("ตั้งค่าสิทธิ์") }
+                    TextButton(onClick = onRefreshAccessibilityStatus) { Text("ตรวจสอบอีกครั้ง") }
+                }
+            }
+        }
         Button(onClick = { showClearDialog = true }) { Text("ล้างประวัติแชต") }
     }
     if (showClearDialog) {
