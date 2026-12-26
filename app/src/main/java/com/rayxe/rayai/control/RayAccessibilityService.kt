@@ -26,6 +26,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.util.Locale
 import androidx.core.content.ContextCompat
 import kotlin.math.abs
 
