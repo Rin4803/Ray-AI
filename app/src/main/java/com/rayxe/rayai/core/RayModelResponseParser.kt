@@ -71,6 +71,7 @@ object RayModelResponseParser {
             "scroll_up" -> "เลื่อนขึ้น"
             "read_screen" -> "อ่านหน้าจอ"
             "capture_screen" -> "อ่านภาพ"
+            "select_screen_region" -> "เลือกบริเวณหน้าจอ"
             "tap_text" -> target.takeIf { it.isNotBlank() }?.let { "แตะ $it" }
             "type_text" -> target.takeIf { it.isNotBlank() }?.let { "พิมพ์ $it" }
             else -> null

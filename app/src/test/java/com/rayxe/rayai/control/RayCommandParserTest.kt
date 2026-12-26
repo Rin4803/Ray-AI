@@ -33,9 +33,10 @@ class RayCommandParserTest {
         assertNull(RayCommandParser.parse("คำถามทั่วไป"))
     }
 
-    @Test fun screenImageOcrHasExplicitVoiceCommands() {
+    @Test fun screenImageFeaturesHaveDistinctCommands() {
         assertEquals(RayDeviceCommand.CaptureScreen, RayCommandParser.parse("อ่านภาพ"))
-        assertEquals(RayDeviceCommand.CaptureScreen, RayCommandParser.parse("สแกนหน้าจอ"))
+        assertEquals(RayDeviceCommand.SelectScreenRegion, RayCommandParser.parse("เลือกบริเวณ"))
+        assertEquals(RayDeviceCommand.SelectScreenRegion, RayCommandParser.parse("วงส่วนนี้"))
     }
 
     @Test fun compoundRequestsAreSentToTheAiPlanner() {

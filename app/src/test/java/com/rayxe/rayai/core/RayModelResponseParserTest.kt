@@ -29,11 +29,16 @@ class RayModelResponseParserTest {
         assertEquals("สวัสดี", (output as RayModelOutput.Text).content)
     }
 
-    @Test fun parsesLocalScreenOcrAction() {
+    @Test fun parsesLocalScreenOcrAndRegionSelectionActions() {
         val output = RayModelResponseParser.parse(
             """<RAY_ACTION>{"action":"capture_screen"}</RAY_ACTION>"""
         )
         assertEquals("อ่านภาพ", (output as RayModelOutput.DeviceAction).command)
+
+        val region = RayModelResponseParser.parse(
+            """<RAY_ACTION>{"action":"select_screen_region"}</RAY_ACTION>"""
+        )
+        assertEquals("เลือกบริเวณหน้าจอ", (region as RayModelOutput.DeviceAction).command)
     }
 
     @Test fun doesNotTurnUnsupportedActionsIntoDeviceCommands() {

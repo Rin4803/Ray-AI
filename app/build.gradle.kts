@@ -10,9 +10,12 @@ android {
         applicationId = "com.rayxe.rayai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk {
+            abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a"))
+        }
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -31,6 +34,8 @@ dependencies {
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
+    // Bundled on-device image labeling model; no cloud image upload or per-image API call.
+    implementation("com.google.mlkit:image-labeling:17.0.9")
 
     // Pin Compose to a release compatible with AGP 8.13.2 and compileSdk 36.
     val composeBom = platform("androidx.compose:compose-bom:2025.11.00")

@@ -7,6 +7,7 @@ sealed interface RayDeviceCommand {
     data object Home : RayDeviceCommand
     data object ReadScreen : RayDeviceCommand
     data object CaptureScreen : RayDeviceCommand
+    data object SelectScreenRegion : RayDeviceCommand
     data object StartScreenMonitoring : RayDeviceCommand
     data object StopScreenMonitoring : RayDeviceCommand
     data object ScrollDown : RayDeviceCommand
@@ -46,6 +47,11 @@ object RayCommandParser {
                 "ocr screen", "read screen image", "scan screen"
             )
         ) return RayDeviceCommand.CaptureScreen
+        if (lower in setOf(
+                "เลือกบริเวณหน้าจอ", "เลือกบริเวณ", "วงบริเวณ", "วงส่วนนี้",
+                "เลือกส่วนของหน้าจอ", "select screen area", "select region"
+            )
+        ) return RayDeviceCommand.SelectScreenRegion
         if (lower in setOf("เลื่อนลง", "เลื่อนลงไป", "scroll down", "swipe up")) {
             return RayDeviceCommand.ScrollDown
         }

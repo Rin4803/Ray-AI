@@ -37,6 +37,9 @@ import kotlin.math.abs
 import java.io.File
 import java.util.concurrent.Executors
 import com.googlecode.tesseract.android.TessBaseAPI
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.label.ImageLabeling
+import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 
 /**
  * User-enabled app-control service.
@@ -58,6 +61,9 @@ class RayAccessibilityService : AccessibilityService() {
     private var lastScreenReadAt = 0L
     private var screenReadPending = false
     private var screenToggleButton: Button? = null
+    private var regionSelector: RayRegionSelectorView? = null
+    private var pendingRegionLabels: String? = null
+    private var isRegionOcrPending = false
     private var activePlan: List<String>? = null
     private var activePlanGoal: String = ""
     private var activePlanIndex: Int = 0
@@ -91,6 +97,7 @@ class RayAccessibilityService : AccessibilityService() {
         private const val OCR_POLL_INTERVAL_MS = 1200L
         private const val MIN_TESSDATA_BYTES = 100_000L
         private const val MAX_OCR_TEXT_CHARS = 1600
+        private const val MAX_IMAGE_LABELS = 5
         private const val TESSDATA_BASE_URL = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main"
 
         fun isEnabled(context: android.content.Context): Boolean {
@@ -140,6 +147,9 @@ class RayAccessibilityService : AccessibilityService() {
         controlReceiver?.let { runCatching { unregisterReceiver(it) } }
         controlReceiver = null
         if (this::windowManager.isInitialized) {
+            removeOverlay(regionSelector)
+            regionSelector?.dispose()
+            regionSelector = null
             removeOverlay(panel)
             removeOverlay(bubble)
         }
@@ -301,6 +311,7 @@ class RayAccessibilityService : AccessibilityService() {
         actions.addView(makeButton("อ่านตอนนี้") { setStatus(readVisibleText()) }, LinearLayout.LayoutParams(0, dp(42), 1.1f))
         root.addView(actions)
         root.addView(makeButton("จับภาพ + อ่านข้อความไทย/อังกฤษ") { captureScreenshotAndOcr() })
+        root.addView(makeButton("เลือกกรอบบนหน้าจอเพื่อถาม RAY") { captureScreenshotAndOcr(selectRegion = true) })
 
         val confirm = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -418,9 +429,9 @@ class RayAccessibilityService : AccessibilityService() {
     private fun looksLikeFailure(message: String): Boolean {
         val lower = message.lowercase(Locale.ROOT)
         val failureMarkers = listOf(
-            "ไม่พบ", "ไม่สำเร็จ", "ไม่อนุญาต", "ไม่รับคำสั่ง", "ไม่สามารถ",
+            "ไม่พบ", "ไม่พบข้อความ", "ไม่สำเร็จ", "ไม่อนุญาต", "ไม่รับคำสั่ง", "ไม่สามารถ",
             "ไม่ใช่ช่อง", "ถูกบล็อก", "ยังอ่านหน้าจอไม่ได้", "ไม่มีแอป",
-            "ยังไม่เข้าใจ", "ข้อผิดพลาด"
+            "ยังไม่เข้าใจ", "ยังอ่านข้อความหรือระบุ", "ข้อผิดพลาด"
         )
         return failureMarkers.any { lower.contains(it) }
     }
@@ -476,9 +487,19 @@ class RayAccessibilityService : AccessibilityService() {
         planWaitingForConfirmation = false
     }
 
+    private fun cancelRegionSelection() {
+        val selector = regionSelector ?: return
+        regionSelector = null
+        runCatching { windowManager.removeView(selector) }
+        selector.dispose()
+        pendingRegionLabels = null
+        isRegionOcrPending = false
+    }
+
     private fun abortActivePlan(message: String?) {
         val hadPlan = activePlan != null
         clearActivePlan()
+        cancelRegionSelection()
         pending = null
         confirmArea?.visibility = View.GONE
         if (hadPlan && !message.isNullOrBlank()) setStatus(message)
@@ -499,6 +520,9 @@ class RayAccessibilityService : AccessibilityService() {
                         val command = intent.getStringExtra(RayControlContract.EXTRA_TEXT).orEmpty()
                         val source = intent.getStringExtra(RayControlContract.EXTRA_SOURCE).orEmpty()
                         if (command.isBlank()) return
+                        if (regionSelector != null && command !in listOf("เลือกบริเวณ", "เลือกบริเวณหน้าจอ", "วงบริเวณ")) {
+                            cancelRegionSelection()
+                        }
                         if (command in listOf("หยุด", "ยกเลิกรายการ")) {
                             if (activePlan != null || pending != null) {
                                 abortActivePlan("ยกเลิกแผนตามคำสั่งของคุณแล้ว")
@@ -571,12 +595,18 @@ class RayAccessibilityService : AccessibilityService() {
      * Captures the active display only after the user presses the visible OCR button.
      * The screenshot is processed locally and discarded after OCR completes.
      */
-    private fun captureScreenshotAndOcr() {
+    private fun captureScreenshotAndOcr(selectRegion: Boolean = false) {
+        pendingRegionLabels = null
+        isRegionOcrPending = false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             setStatus("การจับภาพหน้าจอผ่าน Accessibility ต้องใช้ Android 11 ขึ้นไป")
             return
         }
-        setStatus("กำลังจับภาพหน้าจอเพื่ออ่านข้อความในเครื่อง...", completePlanStep = false)
+        setStatus(
+            if (selectRegion) "กำลังจับภาพเพื่อให้คุณเลือกบริเวณบนหน้าจอ..."
+            else "กำลังจับภาพหน้าจอเพื่ออ่านข้อความในเครื่อง...",
+            completePlanStep = false
+        )
         try {
             takeScreenshot(
                 Display.DEFAULT_DISPLAY,
@@ -610,7 +640,8 @@ class RayAccessibilityService : AccessibilityService() {
                                 true
                             ).also { softwareBitmap.recycle() }
                         } else softwareBitmap
-                        ensureOcrLanguageData(finalBitmap)
+                        if (selectRegion) showRegionSelector(finalBitmap)
+                        else ensureOcrLanguageData(finalBitmap)
                     }
 
                     override fun onFailure(errorCode: Int) {
@@ -625,6 +656,94 @@ class RayAccessibilityService : AccessibilityService() {
             )
         } catch (error: RuntimeException) {
             setStatus("เริ่มจับภาพหน้าจอไม่ได้: ${error.message ?: "ข้อผิดพลาด Android"}")
+        }
+    }
+
+    private fun showRegionSelector(bitmap: Bitmap) {
+        if (regionSelector != null) {
+            bitmap.recycle()
+            setStatus("มีหน้าต่างเลือกพื้นที่เปิดอยู่แล้ว")
+            return
+        }
+
+        lateinit var selector: RayRegionSelectorView
+        selector = RayRegionSelectorView(this, bitmap) { crop ->
+            runCatching { windowManager.removeView(selector) }
+            selector.dispose()
+            regionSelector = null
+            if (crop == null) {
+                pendingRegionLabels = null
+                isRegionOcrPending = false
+                setStatus("ยกเลิกการเลือกพื้นที่แล้ว", successOverride = false)
+            } else {
+                analyzeSelectedRegion(crop)
+            }
+        }
+        regionSelector = selector
+        val params = overlayLayout(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            Gravity.TOP or Gravity.START
+        )
+        try {
+            windowManager.addView(selector, params)
+            setStatus("ลากนิ้วล้อมกรอบที่ต้องการถาม แล้วปล่อยนิ้วเพื่อวิเคราะห์", completePlanStep = false)
+        } catch (error: RuntimeException) {
+            regionSelector = null
+            selector.dispose()
+            setStatus("เปิดตัวเลือกบริเวณหน้าจอไม่ได้: ${error.message ?: "ข้อผิดพลาด"}", successOverride = false)
+        }
+    }
+
+    private fun analyzeSelectedRegion(crop: Bitmap) {
+        pendingRegionLabels = null
+        isRegionOcrPending = true
+        val labelBitmap = runCatching { crop.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+        if (labelBitmap == null) {
+            ensureOcrLanguageData(crop)
+            return
+        }
+        setStatus("กำลังวิเคราะห์บริเวณที่เลือกด้วย OCR และตัวจำแนกภาพในเครื่อง...", completePlanStep = false)
+        runImageLabeling(labelBitmap) { labels ->
+            pendingRegionLabels = labels
+            ensureOcrLanguageData(crop)
+        }
+    }
+
+    private fun runImageLabeling(bitmap: Bitmap, onComplete: (String) -> Unit) {
+        val options = ImageLabelerOptions.Builder()
+            .setConfidenceThreshold(0.35f)
+            .build()
+        val labeler = runCatching { ImageLabeling.getClient(options) }.getOrNull()
+        if (labeler == null) {
+            bitmap.recycle()
+            onComplete("")
+            return
+        }
+
+        try {
+            labeler.process(InputImage.fromBitmap(bitmap, 0))
+                .addOnSuccessListener { labels ->
+                    val summary = labels
+                        .sortedByDescending { it.confidence }
+                        .take(MAX_IMAGE_LABELS)
+                        .joinToString(" · ") { label ->
+                            "${label.text} ${(label.confidence * 100).toInt()}%"
+                        }
+                    onComplete(summary)
+                }
+                .addOnFailureListener {
+                    onComplete("")
+                }
+                .addOnCompleteListener {
+                    runCatching { labeler.close() }
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                }
+        } catch (_: RuntimeException) {
+            runCatching { labeler.close() }
+            if (!bitmap.isRecycled) bitmap.recycle()
+            onComplete("")
         }
     }
 
@@ -643,6 +762,9 @@ class RayAccessibilityService : AccessibilityService() {
         val languages = listOf("tha", "eng")
         val missing = languages.filter { language ->
             val file = File(tessdata, "$language.traineddata")
+            if (file.exists() && file.length() < MIN_TESSDATA_BYTES) {
+                runCatching { file.delete() }
+            }
             !file.isFile || file.length() < MIN_TESSDATA_BYTES
         }
         if (missing.isEmpty()) {
@@ -653,7 +775,7 @@ class RayAccessibilityService : AccessibilityService() {
         if (ocrDownloads.isNotEmpty()) {
             pendingOcrBitmap?.recycle()
             pendingOcrBitmap = bitmap
-            setStatus("กำลังดาวน์โหลดชุดภาษา OCR อยู่แล้ว รอสักครู่")
+            setStatus("กำลังดาวน์โหลดชุดภาษา OCR อยู่แล้ว รอสักครู่", completePlanStep = false)
             return
         }
 
@@ -759,25 +881,57 @@ class RayAccessibilityService : AccessibilityService() {
                 bitmap.recycle()
             }
             screenHandler.post {
-                if (!errorMessage.isNullOrBlank()) {
-                    setStatus("OCR ทำงานไม่สำเร็จ: $errorMessage")
-                } else if (recognized.isBlank()) {
-                    setStatus("OCR ไม่พบข้อความที่อ่านได้บนภาพนี้")
-                } else {
-                    val screenText = "ข้อความจากภาพหน้าจอ OCR: " + recognized.take(MAX_OCR_TEXT_CHARS)
-                    getSharedPreferences(RayControlContract.PREFS, MODE_PRIVATE)
-                        .edit()
-                        .putString(RayControlContract.KEY_LAST_SCREEN_TEXT, screenText)
-                        .putLong(RayControlContract.KEY_LAST_SCREEN_AT, System.currentTimeMillis())
-                        .apply()
-                    sendBroadcast(
-                        RayControlContract.intent(this, RayControlContract.ACTION_SCREEN_CONTEXT)
-                            .putExtra(RayControlContract.EXTRA_TEXT, screenText)
-                    )
-                    setStatus("อ่านข้อความจากภาพแล้ว · ${recognized.length} ตัวอักษร ส่งคำถามต่อใน Chat ได้")
+                val isRegion = isRegionOcrPending
+                isRegionOcrPending = false
+                val labels = pendingRegionLabels.orEmpty()
+                pendingRegionLabels = null
+                val parts = buildList {
+                    if (recognized.isNotBlank()) {
+                        val label = if (isRegion) "ข้อความในกรอบ (OCR): " else "ข้อความจากภาพหน้าจอ OCR: "
+                        add(label + recognized.take(MAX_OCR_TEXT_CHARS))
+                    }
+                    if (labels.isNotBlank()) {
+                        add("หมวดวัตถุที่ตัวจำแนกภาพคาดการณ์: " + labels)
+                    }
+                }
+                if (parts.isNotEmpty()) {
+                    val title = if (isRegion) "ข้อมูลจากบริเวณที่เลือก:" else "ข้อมูลจากภาพหน้าจอ:"
+                    saveScreenContext(title + "\\n" + parts.joinToString("\\n"))
+                }
+
+                when {
+                    !errorMessage.isNullOrBlank() && parts.isEmpty() ->
+                        setStatus("OCR ทำงานไม่สำเร็จ: $errorMessage")
+                    !errorMessage.isNullOrBlank() ->
+                        setStatus("ตัวจำแนกภาพอ่านหมวดหมู่ได้ แต่ OCR ทำงานไม่สำเร็จ")
+                    parts.isEmpty() ->
+                        setStatus("ยังอ่านข้อความหรือระบุหมวดวัตถุในภาพนี้ไม่ได้")
+                    isRegion && recognized.isBlank() ->
+                        setStatus(
+                            "ระบุหมวดวัตถุในกรอบที่เลือกได้แล้ว แต่ไม่พบข้อความ",
+                            successOverride = labels.isNotBlank()
+                        )
+                    isRegion ->
+                        setStatus("อ่านข้อความและวิเคราะห์ภาพในกรอบที่เลือกแล้ว · ถาม RAY ต่อใน Chat ได้")
+                    recognized.isBlank() ->
+                        setStatus("วิเคราะห์หมวดวัตถุในภาพหน้าจอแล้ว แต่ไม่พบข้อความ")
+                    else ->
+                        setStatus("อ่านข้อความจากภาพหน้าจอแล้ว · ${recognized.length} ตัวอักษร ส่งคำถามต่อใน Chat ได้")
                 }
             }
         }
+    }
+
+    private fun saveScreenContext(value: String) {
+        getSharedPreferences(RayControlContract.PREFS, MODE_PRIVATE)
+            .edit()
+            .putString(RayControlContract.KEY_LAST_SCREEN_TEXT, value)
+            .putLong(RayControlContract.KEY_LAST_SCREEN_AT, System.currentTimeMillis())
+            .apply()
+        sendBroadcast(
+            RayControlContract.intent(this, RayControlContract.ACTION_SCREEN_CONTEXT)
+                .putExtra(RayControlContract.EXTRA_TEXT, value)
+        )
     }
 
     private fun captureScreenContext() {
@@ -846,6 +1000,10 @@ class RayAccessibilityService : AccessibilityService() {
                 captureScreenshotAndOcr()
                 true
             }
+            RayDeviceCommand.SelectScreenRegion -> {
+                captureScreenshotAndOcr(selectRegion = true)
+                true
+            }
             RayDeviceCommand.StartScreenMonitoring -> {
                 setScreenMonitoringEnabled(true)
                 true
@@ -886,6 +1044,7 @@ class RayAccessibilityService : AccessibilityService() {
                 true
             }
             RayDeviceCommand.Stop -> {
+                cancelRegionSelection()
                 cancelPending()
                 setStatus("ยกเลิกรายการที่รออยู่แล้ว")
                 true
