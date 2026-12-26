@@ -3,48 +3,52 @@
 ## Principles
 
 1. Local-first: private conversation data remains in app-private storage by default.
-2. Explicit permissions: microphone, accessibility, notifications, and screen capture are requested only when a feature needs them.
-3. Skills are isolated: each skill declares its purpose, required permissions, online/offline behavior, and failure mode.
+2. Explicit permissions: microphone, accessibility, notifications, screenshots, and network downloads are visible and user-controlled.
+3. Skills are isolated: each capability declares its purpose, required permissions, online/offline behavior, and failure mode.
 4. Honest operation: unavailable capabilities report that they are unavailable rather than simulating success.
-5. Resource-aware: large models and language packs remain optional until memory, storage, battery, and thermal behavior are measured on target devices.
+5. Resource-aware: large models and language packs are optional and measured on the actual phone.
 
-## Current source modules
+## Current modules
 
 - `ui`: Compose screens and navigation.
-- `core/AssistantEngine`: deterministic local fallback when the model is not ready.
-- `core/LocalAiBrain`: optional Qwen3-0.6B model lifecycle, Wi-Fi-only model download, local inference, bounded context and local memory prompt.
-- `core/RayModelResponseParser`: converts a strict, allowlisted model action format into one supported device command.
-- `data`: app-private chat and memory persistence.
-- `voice`: user-started continuous speech recognition and Android text-to-speech.
-- `control`: user-enabled Accessibility service, visible floating panel, text reading, and guarded device actions.
-
-## Local AI model
-
-The current on-device model is Qwen3-0.6B through LiteRT-LM. The approximately 586 MB model file is downloaded separately from the APK and stored in app-specific external files. Inference uses the CPU backend by default for compatibility. The model can be removed from Settings without deleting chat history or saved memories.
-
-The model is a small offline assistant, not a cloud-scale system. The model-assisted action planner currently emits a single supported action from a fixed allowlist; it cannot autonomously complete arbitrary multi-step workflows.
-
-## Target architecture
-
-- **RAY Core:** conversation orchestration, intent routing, planning, policy checks, and context assembly.
-- **Memory:** searchable conversation index, project memories, user-controlled retention, export, and deletion.
-- **Voice:** speech-to-text, text-to-speech, optional wake phrase with visible user controls if the device can support it.
-- **Vision:** user-initiated screen understanding with explicit screen-capture consent and per-app restrictions.
-- **Skills:** tools with typed inputs/outputs, permission declarations, timeouts, confirmation requirements, and audit logs.
-- **Providers:** optional local model and online model adapters. API keys must never be committed to source control.
-- **Updates:** signed app releases and reviewed knowledge packs; no silent self-modification of executable code.
+- `core/AssistantEngine`: deterministic fallback when the local model is unavailable.
+- `core/LocalAiBrain`: Qwen3-0.6B download, runtime lifecycle, local inference, memory and screen context.
+- `core/RayModelResponseParser`: validates strict single-action and multi-step JSON contracts.
+- `data`: local chat and memory persistence.
+- `voice`: user-started continuous speech recognition and Android Text-to-Speech.
+- `control/RayCommandParser`: deterministic Thai/English command shortcuts.
+- `control/RayAccessibilityService`: visible floating panel, Accessibility text extraction, ordered plan runner, confirmation gates, user-triggered screenshot capture, and local OCR.
 
 ## Request lifecycle
 
-1. Receive text or user-started speech.
-2. Build bounded context from recent conversation, selected memories, and optional visible screen text.
-3. Route deterministic commands to a local skill, or use the local language model for general chat and supported one-step action planning.
-4. Validate any proposed device action against the strict allowlist.
-5. Ask before actions that modify app content or otherwise have external effects.
-6. Execute with timeouts and explicit permission checks.
-7. Verify the result and report success or failure.
-8. Save conversation locally under the user's retention settings.
+1. Receive typed text or user-started speech.
+2. Build bounded context from recent conversation, user memories, and optional visible screen text.
+3. Route an unambiguous one-step command directly, or ask the local model for a response or a strict allowlisted plan.
+4. Validate every model-proposed command before dispatch.
+5. Execute one plan step at a time; wait for the Android action result.
+6. Pause before tap/type; require the user to confirm in the visible RAY panel.
+7. Stop the plan when a step fails, the user cancels, or a new command supersedes it.
+8. Report the result and keep chat data locally.
 
-## Current scope
+## Planning contract
 
-The current milestone includes optional on-device text LLM inference, continuous user-started voice, basic one-step Android actions and local accessibility text monitoring. It does not include a wake-word detector, arbitrary visual game understanding, unrestricted multi-step automation, online search, or cross-app audio capture.
+The model may return:
+- `<RAY_ACTION>{...}</RAY_ACTION>` for one action.
+- `<RAY_PLAN>{"goal":"...","steps":[...]}</RAY_PLAN>` for 2–6 ordered steps.
+
+Supported actions: open app, Home, Back, scroll, read accessibility text, capture screenshot and OCR, tap visible text, and type into the currently focused non-password field. Plans cannot include shell commands, arbitrary code, payments, purchases, transfers, deletion, password entry, or account-security changes. Taps that send or publish data require explicit confirmation.
+
+The plan runner is sequential, not a general-purpose agent that can re-plan from every visual observation. If a new screen changes the next step or the step fails, the plan stops rather than guessing.
+
+## Vision/OCR boundary
+
+Android Accessibility screenshot capture (API 30+) is used only after the user asks RAY to read the image. Tesseract4Android performs local OCR using separately downloaded Thai and English fast-trained data. The bitmap is discarded after recognition. OCR can extract text from some games and canvas-based screens, but cannot identify non-text objects, understand arbitrary icons, or infer what a character is doing.
+
+## Target architecture
+
+- **RAY Core:** language understanding, planner, policy checks, state management and verification.
+- **Memory:** searchable chat index, per-project memory, user-controlled retention and export.
+- **Voice:** speech-to-text, text-to-speech and optional user-configured wake phrase when device constraints permit.
+- **Vision:** OCR, screenshot-region selection, object detection and visual state recognition.
+- **Skills:** typed tool inputs/outputs, permission declarations, confirmations, timeouts and audit results.
+- **Providers:** optional local and online model adapters with explicit data-sharing settings.

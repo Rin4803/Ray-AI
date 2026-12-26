@@ -1,12 +1,16 @@
 package com.rayxe.rayai.control
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class RayCommandParserTest {
     @Test fun understandsSeveralThaiOpenVerbs() {
-        val phrases = listOf("เปิด YouTube", "เข้า YouTube", "เข้าไป YouTube", "ไปที่ YouTube", "เปลี่ยนไป YouTube", "สลับเข้า YouTube", "เปิด YouTube ให้หน่อย")
+        val phrases = listOf(
+            "เปิด YouTube", "เข้า YouTube", "เข้าไป YouTube",
+            "ไปที่ YouTube", "เปลี่ยนไป YouTube", "สลับเข้า YouTube",
+            "เปิด YouTube ให้หน่อย"
+        )
         phrases.forEach { phrase ->
             assertEquals(RayDeviceCommand.OpenApp("YouTube"), RayCommandParser.parse(phrase))
         }
@@ -26,6 +30,17 @@ class RayCommandParserTest {
     @Test fun screenMonitoringHasSeparateOnAndOffCommands() {
         assertEquals(RayDeviceCommand.StartScreenMonitoring, RayCommandParser.parse("อ่านหน้าจอตลอด"))
         assertEquals(RayDeviceCommand.StopScreenMonitoring, RayCommandParser.parse("หยุดอ่านหน้าจอ"))
-        assertTrue(RayCommandParser.parse("คำถามทั่วไป") == null)
+        assertNull(RayCommandParser.parse("คำถามทั่วไป"))
+    }
+
+    @Test fun screenImageOcrHasExplicitVoiceCommands() {
+        assertEquals(RayDeviceCommand.CaptureScreen, RayCommandParser.parse("อ่านภาพ"))
+        assertEquals(RayDeviceCommand.CaptureScreen, RayCommandParser.parse("สแกนหน้าจอ"))
+    }
+
+    @Test fun compoundRequestsAreSentToTheAiPlanner() {
+        assertNull(RayCommandParser.parse("เปิด YouTube แล้วค้นหาเพลง"))
+        assertNull(RayCommandParser.parse("เปิดเกม จากนั้นเข้าแมพที่ต้องการ"))
+        assertNull(RayCommandParser.parse("เปิด Instagram และเขียนข้อความ"))
     }
 }

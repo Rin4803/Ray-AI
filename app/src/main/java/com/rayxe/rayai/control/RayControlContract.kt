@@ -6,6 +6,7 @@ import android.content.Intent
 /** Package-scoped broadcasts shared by chat, voice and accessibility services. */
 object RayControlContract {
     const val ACTION_COMMAND = "com.rayxe.rayai.ACTION_COMMAND"
+    const val ACTION_PLAN = "com.rayxe.rayai.ACTION_PLAN"
     const val ACTION_TRANSCRIPT = "com.rayxe.rayai.ACTION_TRANSCRIPT"
     const val ACTION_RESULT = "com.rayxe.rayai.ACTION_RESULT"
     const val ACTION_STATUS = "com.rayxe.rayai.ACTION_STATUS"
@@ -17,6 +18,8 @@ object RayControlContract {
     const val EXTRA_TEXT = "text"
     const val EXTRA_SOURCE = "source"
     const val EXTRA_ENABLED = "enabled"
+    const val EXTRA_COMMANDS = "commands"
+    const val EXTRA_GOAL = "goal"
 
     const val PREFS = "ray_control_state"
     const val KEY_LISTENING = "continuous_listening"

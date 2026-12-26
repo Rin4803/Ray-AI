@@ -223,6 +223,22 @@ fun RayApp() {
                 appendMessage(ChatMessage("assistant", answer))
                 speakAssistantReply(answer)
             }
+            is RayModelOutput.TaskPlan -> {
+                if (!accessibilityEnabled) {
+                    val answer = "แผนนี้ต้องเปิดสิทธิ์ Accessibility ของ RAY AI ก่อน จึงจะทำตามขั้นตอนได้"
+                    appendMessage(ChatMessage("assistant", answer))
+                    speakAssistantReply(answer)
+                } else {
+                    val summary = "วางแผน “${output.goal}” ไว้ ${output.commands.size} ขั้นตอน จะหยุดเมื่อพบข้อผิดพลาด และจะขอยืนยันก่อนแตะหรือพิมพ์"
+                    appendMessage(ChatMessage("assistant", summary))
+                    context.sendBroadcast(
+                        RayControlContract.intent(context, RayControlContract.ACTION_PLAN)
+                            .putStringArrayListExtra(RayControlContract.EXTRA_COMMANDS, ArrayList(output.commands))
+                            .putExtra(RayControlContract.EXTRA_GOAL, output.goal)
+                    )
+                    speakAssistantReply("ฉันวางแผนแล้ว กำลังเริ่มทำทีละขั้นตอน")
+                }
+            }
             is RayModelOutput.DeviceAction -> {
                 if (!accessibilityEnabled) {
                     val answer = "คำสั่งนี้ต้องเปิดสิทธิ์ Accessibility ของ RAY AI ก่อน จึงจะควบคุมแอปอื่นได้"
@@ -564,7 +580,7 @@ private fun SkillsScreen(
         "ติดตามข้อความหน้าจอ" to if (screenMonitoringEnabled) "เปิดอยู่ · อ่านเฉพาะข้อความที่ Android เปิดเผย" else "ปิดอยู่ · เปิดได้จาก Settings",
         "อ่านข้อความออกเสียง" to "ขึ้นกับ Text-to-Speech และเสียงภาษาที่ติดตั้ง",
         "ค้นเว็บและข่าวสด" to "ยังไม่เปิดใช้",
-        "แปลข้อความบนหน้าจอ" to "ยังไม่เปิดใช้",
+        "จับภาพและอ่านข้อความหน้าจอ" to "เพิ่มแล้ว · สแกนภาพตามคำสั่งด้วย OCR ไทย/อังกฤษในเครื่อง",
         "คำปลุก Hey RAY" to "ยังไม่เปิดใช้ · ต้องออกแบบตามข้อจำกัดแบตเตอรี่และไมโครโฟนของ Android",
         "ควบคุมแอปอื่น" to if (accessibilityEnabled) "เปิดใช้งานแล้ว · ใช้แถบ RAY ลอยบนหน้าจอ" else "ยังปิดอยู่ · ต้องเปิดสิทธิ์ Accessibility ด้วยตนเอง"
     )
@@ -728,7 +744,7 @@ private fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    "สิทธิ์นี้อ่านข้อความบนหน้าจอและแตะหรือพิมพ์แทนคุณได้ อย่าเปิดให้แอปที่ไม่ไว้วางใจ และปิดสิทธิ์ได้ทุกเมื่อ",
+                    "สิทธิ์นี้อ่านข้อความที่แอปเปิดเผย จับภาพหน้าจอเมื่อคุณสั่ง และแตะหรือพิมพ์แทนคุณได้ ใช้เฉพาะแอปที่ไว้วางใจและปิดสิทธิ์ได้ทุกเมื่อ",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -6,6 +6,7 @@ sealed interface RayDeviceCommand {
     data object Back : RayDeviceCommand
     data object Home : RayDeviceCommand
     data object ReadScreen : RayDeviceCommand
+    data object CaptureScreen : RayDeviceCommand
     data object StartScreenMonitoring : RayDeviceCommand
     data object StopScreenMonitoring : RayDeviceCommand
     data object ScrollDown : RayDeviceCommand
@@ -20,6 +21,8 @@ object RayCommandParser {
     fun parse(raw: String): RayDeviceCommand? {
         val input = clean(raw)
         if (input.isBlank()) return null
+        // Compound requests belong to the language-model planner, not the one-command shortcut.
+        if (listOf("แล้ว", "จากนั้น", "ต่อด้วย", "และ").any { input.contains(it) }) return null
         val lower = input.lowercase()
 
         if (lower in setOf("หยุด", "stop", "ยกเลิก", "cancel")) return RayDeviceCommand.Stop
@@ -38,6 +41,11 @@ object RayCommandParser {
                 "ตอนนี้หน้าจอเขียนว่าอะไร", "what is on screen", "read screen"
             )
         ) return RayDeviceCommand.ReadScreen
+        if (lower in setOf(
+                "อ่านภาพ", "สแกนหน้าจอ", "อ่านภาพหน้าจอ", "จับภาพแล้วอ่านข้อความ",
+                "ocr screen", "read screen image", "scan screen"
+            )
+        ) return RayDeviceCommand.CaptureScreen
         if (lower in setOf("เลื่อนลง", "เลื่อนลงไป", "scroll down", "swipe up")) {
             return RayDeviceCommand.ScrollDown
         }

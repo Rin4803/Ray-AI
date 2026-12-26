@@ -1,37 +1,18 @@
 # RAY AI — local language model
 
-## Model
-
 - Model: `litert-community/Qwen3-0.6B`
-- Artifact: `Qwen3-0.6B.litertlm`
-- Format/runtime: LiteRT-LM
-- Approximate file size: 586 MB
-- License shown by the model repository: Apache-2.0
-- Runtime dependency: `com.google.ai.edge.litertlm:litertlm-android:0.18.0`
-- Backend: CPU by default, avoiding assumptions about OpenCL/GPU support.
+- Runtime: LiteRT-LM 0.18.0
+- Backend: CPU
+- Approximate model file: 586 MB
+- Model download: separate from APK, Wi-Fi-only
+- Inference: on-device; no cloud AI endpoint or API key
 
-The model file is downloaded separately through Android DownloadManager into the app-specific Downloads directory. Downloading is restricted to non-metered networks to avoid unexpectedly consuming mobile data. The model is not stored in the APK.
-
-## Setup on the phone
-
-1. Open RAY AI → Settings.
-2. Under **สมอง AI ในเครื่อง**, tap **ดาวน์โหลดโมเดล AI ผ่าน Wi-Fi**.
-3. Wait until the download completes.
-4. Tap **โหลดสมอง AI**.
-5. Return to Chat. The status line should show that the local brain is ready.
-
-The first model initialization loads model weights into memory and can take several seconds. The app performs initialization on a dedicated background executor. The model remains in local storage until the user explicitly deletes it.
+The model accepts bounded chat history, selected memories, and optional OCR/accessibility screen text. It can generate a single action or a 2–6 step plan. Every step must map to the app's allowlist. Tap and type pause for confirmation. Sensitive account, payment, purchase, transfer and delete actions remain blocked.
 
 ## Resource notes
 
-The model itself is approximately 586 MB. Runtime RAM use is larger than the model file and depends on context length, backend, other running apps, and the device. Public benchmark figures from other phones are not a benchmark of the target vivo device. Measure response latency, peak memory, heat, battery use and stability on the actual phone before deciding whether a larger model is appropriate.
+The model's runtime memory is larger than the file size. Benchmark latency, peak memory, heat, battery, and stability on the actual phone before considering larger models. The project has not yet measured these figures on the vivo device.
 
-## Privacy
+## Vision and OCR
 
-After the model is downloaded, chat prompts and memories supplied to the local model are processed on-device. This integration does not use a cloud AI endpoint and does not require an API key. The one-time download contacts Hugging Face to retrieve the model file. Android speech recognition is separate and may use the installed online speech service depending on the device.
-
-## Action planning boundary
-
-The model may return a single action in a strict `RAY_ACTION` JSON wrapper. RAY parses it into the existing Android command allowlist. Supported actions include opening an installed app, Home, Back, scrolling, reading exposed screen text, tapping a visible label, and typing into the currently focused normal text field. The existing control service still blocks sensitive actions and asks for confirmation before tapping or typing.
-
-Multi-step workflows, arbitrary game interaction, image-based selection and posting/sharing content are not part of this version.
+Screenshot OCR is separate from language inference. Android Accessibility captures the screen only when the user requests it; Tesseract4Android runs locally with separately downloaded Thai/English fast-trained data. OCR text can be passed to Qwen as context. This does not provide general visual object recognition or image understanding.

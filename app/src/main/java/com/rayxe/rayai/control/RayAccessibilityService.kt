@@ -1,20 +1,25 @@
 package com.rayxe.rayai.control
 
 import android.accessibilityservice.AccessibilityService
+import android.app.DownloadManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -29,6 +34,9 @@ import android.widget.TextView
 import java.util.Locale
 import androidx.core.content.ContextCompat
 import kotlin.math.abs
+import java.io.File
+import java.util.concurrent.Executors
+import com.googlecode.tesseract.android.TessBaseAPI
 
 /**
  * User-enabled app-control service.
@@ -50,6 +58,19 @@ class RayAccessibilityService : AccessibilityService() {
     private var lastScreenReadAt = 0L
     private var screenReadPending = false
     private var screenToggleButton: Button? = null
+    private var activePlan: List<String>? = null
+    private var activePlanGoal: String = ""
+    private var activePlanIndex: Int = 0
+    private var planExecutingStep = false
+    private var planWaitingForConfirmation = false
+    private var statusVersion: Long = 0L
+    private val planAdvanceRunnable = Runnable { runNextPlanStep() }
+    private val ocrExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "ray-screen-ocr").apply { isDaemon = true }
+    }
+    private val ocrDownloads = LinkedHashMap<Long, String>()
+    private var pendingOcrBitmap: Bitmap? = null
+    private val ocrDownloadPoll = Runnable { pollOcrDownloads() }
     private val screenReadRunnable = Runnable {
         screenReadPending = false
         captureScreenContext()
@@ -61,6 +82,17 @@ class RayAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val MIN_PLAN_STEPS = 2
+        private const val MAX_PLAN_STEPS = 6
+        private const val MAX_GOAL_CHARS = 160
+        private const val PLAN_START_DELAY_MS = 250L
+        private const val STEP_DELAY_MS = 650L
+        private const val APP_TRANSITION_DELAY_MS = 1600L
+        private const val OCR_POLL_INTERVAL_MS = 1200L
+        private const val MIN_TESSDATA_BYTES = 100_000L
+        private const val MAX_OCR_TEXT_CHARS = 1600
+        private const val TESSDATA_BASE_URL = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main"
+
         fun isEnabled(context: android.content.Context): Boolean {
             val configured = Settings.Secure.getString(
                 context.contentResolver,
@@ -100,6 +132,11 @@ class RayAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         cancelPending()
         screenHandler.removeCallbacks(screenReadRunnable)
+        screenHandler.removeCallbacks(planAdvanceRunnable)
+        screenHandler.removeCallbacks(ocrDownloadPoll)
+        pendingOcrBitmap?.recycle()
+        pendingOcrBitmap = null
+        ocrExecutor.shutdownNow()
         controlReceiver?.let { runCatching { unregisterReceiver(it) } }
         controlReceiver = null
         if (this::windowManager.isInitialized) {
@@ -263,6 +300,7 @@ class RayAccessibilityService : AccessibilityService() {
         actions.addView(monitorButton, LinearLayout.LayoutParams(0, dp(42), 1.3f))
         actions.addView(makeButton("อ่านตอนนี้") { setStatus(readVisibleText()) }, LinearLayout.LayoutParams(0, dp(42), 1.1f))
         root.addView(actions)
+        root.addView(makeButton("จับภาพ + อ่านข้อความไทย/อังกฤษ") { captureScreenshotAndOcr() })
 
         val confirm = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -328,6 +366,7 @@ class RayAccessibilityService : AccessibilityService() {
         }
 
     private fun hidePanel() {
+        if (activePlan != null || pending != null) abortActivePlan("หยุดแผนงานแล้ว")
         removeOverlay(panel)
         panel = null
         statusView = null
@@ -341,14 +380,108 @@ class RayAccessibilityService : AccessibilityService() {
         if (view != null) runCatching { windowManager.removeView(view) }
     }
 
-    private fun setStatus(message: String) {
+    private fun setStatus(
+        message: String,
+        waitForConfirmation: Boolean = false,
+        successOverride: Boolean? = null,
+        completePlanStep: Boolean = true
+    ) {
         statusView?.text = message
+        statusVersion += 1L
         if (message.isNotBlank()) {
             sendBroadcast(
                 RayControlContract.intent(this, RayControlContract.ACTION_RESULT)
                     .putExtra(RayControlContract.EXTRA_TEXT, message)
             )
         }
+
+        if (activePlan == null || !planExecutingStep || !completePlanStep) return
+        planExecutingStep = false
+        if (waitForConfirmation) {
+            planWaitingForConfirmation = true
+            return
+        }
+        planWaitingForConfirmation = false
+        val succeeded = successOverride ?: !looksLikeFailure(message)
+        if (!succeeded) {
+            abortActivePlan("หยุดแผน “$activePlanGoal” ที่ขั้น ${activePlanIndex + 1}: $message")
+            return
+        }
+
+        activePlanIndex += 1
+        val previousCommand = activePlan?.getOrNull(activePlanIndex - 1).orEmpty()
+        val delay = if (previousCommand.startsWith("เปิด ")) APP_TRANSITION_DELAY_MS else STEP_DELAY_MS
+        screenHandler.removeCallbacks(planAdvanceRunnable)
+        screenHandler.postDelayed(planAdvanceRunnable, delay)
+    }
+
+    private fun looksLikeFailure(message: String): Boolean {
+        val lower = message.lowercase(Locale.ROOT)
+        val failureMarkers = listOf(
+            "ไม่พบ", "ไม่สำเร็จ", "ไม่อนุญาต", "ไม่รับคำสั่ง", "ไม่สามารถ",
+            "ไม่ใช่ช่อง", "ถูกบล็อก", "ยังอ่านหน้าจอไม่ได้", "ไม่มีแอป",
+            "ยังไม่เข้าใจ", "ข้อผิดพลาด"
+        )
+        return failureMarkers.any { lower.contains(it) }
+    }
+
+    private fun startPlan(goal: String, commands: List<String>) {
+        abortActivePlan(null)
+        if (commands.size !in MIN_PLAN_STEPS..MAX_PLAN_STEPS) {
+            setStatus("แผนงานต้องมี $MIN_PLAN_STEPS ถึง $MAX_PLAN_STEPS ขั้นตอน")
+            return
+        }
+        val validated = commands.map { command -> RayCommandParser.parse(command) }
+        if (validated.any { it == null || it == RayDeviceCommand.Stop }) {
+            setStatus("แผนนี้มีคำสั่งที่ RAY ไม่รองรับ จึงไม่ได้เริ่มทำ")
+            return
+        }
+        activePlan = commands
+        activePlanGoal = goal.take(MAX_GOAL_CHARS).ifBlank { "งานที่ผู้ใช้สั่ง" }
+        activePlanIndex = 0
+        planExecutingStep = false
+        planWaitingForConfirmation = false
+        setStatus("เริ่มแผน: $activePlanGoal · มี ${commands.size} ขั้นตอน")
+        screenHandler.postDelayed(planAdvanceRunnable, PLAN_START_DELAY_MS)
+    }
+
+    private fun runNextPlanStep() {
+        val commands = activePlan ?: return
+        if (planWaitingForConfirmation || planExecutingStep) return
+        if (activePlanIndex >= commands.size) {
+            val goal = activePlanGoal
+            clearActivePlan()
+            setStatus("ทำแผน “$goal” ครบทุกขั้นตอนแล้ว · ตรวจผลบนหน้าจออีกครั้ง")
+            return
+        }
+
+        val command = commands[activePlanIndex]
+        setStatus("กำลังทำขั้น ${activePlanIndex + 1}/${commands.size}: $command")
+        val before = statusVersion
+        planExecutingStep = true
+        val accepted = processCommand(command)
+        if (!accepted && planExecutingStep) {
+            setStatus("คำสั่งในแผนไม่รองรับ: $command", successOverride = false)
+        } else if (planExecutingStep && statusVersion == before) {
+            setStatus("ระบบไม่รายงานผลของขั้นตอนนี้ จึงหยุดแผนเพื่อความปลอดภัย", successOverride = false)
+        }
+    }
+
+    private fun clearActivePlan() {
+        screenHandler.removeCallbacks(planAdvanceRunnable)
+        activePlan = null
+        activePlanGoal = ""
+        activePlanIndex = 0
+        planExecutingStep = false
+        planWaitingForConfirmation = false
+    }
+
+    private fun abortActivePlan(message: String?) {
+        val hadPlan = activePlan != null
+        clearActivePlan()
+        pending = null
+        confirmArea?.visibility = View.GONE
+        if (hadPlan && !message.isNullOrBlank()) setStatus(message)
     }
 
     private fun registerControlReceiver() {
@@ -356,10 +489,25 @@ class RayAccessibilityService : AccessibilityService() {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 when (intent?.action) {
+                    RayControlContract.ACTION_PLAN -> {
+                        val goal = intent.getStringExtra(RayControlContract.EXTRA_GOAL).orEmpty()
+                        val commands = intent.getStringArrayListExtra(RayControlContract.EXTRA_COMMANDS)?.toList().orEmpty()
+                        if (panel == null) showPanel()
+                        startPlan(goal, commands)
+                    }
                     RayControlContract.ACTION_COMMAND -> {
                         val command = intent.getStringExtra(RayControlContract.EXTRA_TEXT).orEmpty()
                         val source = intent.getStringExtra(RayControlContract.EXTRA_SOURCE).orEmpty()
                         if (command.isBlank()) return
+                        if (command in listOf("หยุด", "ยกเลิกรายการ")) {
+                            if (activePlan != null || pending != null) {
+                                abortActivePlan("ยกเลิกแผนตามคำสั่งของคุณแล้ว")
+                                return
+                            }
+                        }
+                        if (activePlan != null) {
+                            abortActivePlan("หยุดแผนเดิม เพราะได้รับคำสั่งใหม่")
+                        }
                         if (panel == null) showPanel()
                         if (!processCommand(command)) {
                             setStatus("ยังไม่เข้าใจคำสั่งนี้: \"$command\" · ลองเปิดแอป อ่านหน้าจอ แตะ พิมพ์ หรือเลื่อน")
@@ -378,6 +526,7 @@ class RayAccessibilityService : AccessibilityService() {
         }
         val filter = IntentFilter().apply {
             addAction(RayControlContract.ACTION_COMMAND)
+            addAction(RayControlContract.ACTION_PLAN)
             addAction(RayControlContract.ACTION_SCREEN_MONITORING_STATUS)
         }
         ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -416,6 +565,219 @@ class RayAccessibilityService : AccessibilityService() {
         if (!force && now - lastScreenReadAt < 900L) return
         screenReadPending = true
         screenHandler.postDelayed(screenReadRunnable, 300L)
+    }
+
+    /**
+     * Captures the active display only after the user presses the visible OCR button.
+     * The screenshot is processed locally and discarded after OCR completes.
+     */
+    private fun captureScreenshotAndOcr() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            setStatus("การจับภาพหน้าจอผ่าน Accessibility ต้องใช้ Android 11 ขึ้นไป")
+            return
+        }
+        setStatus("กำลังจับภาพหน้าจอเพื่ออ่านข้อความในเครื่อง...", completePlanStep = false)
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                        val hardwareBuffer = result.hardwareBuffer
+                        val hardwareBitmap = runCatching {
+                            Bitmap.wrapHardwareBuffer(hardwareBuffer, result.colorSpace)
+                        }.getOrNull()
+                        val softwareBitmap = try {
+                            hardwareBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                        } finally {
+                            runCatching { hardwareBitmap?.recycle() }
+                            hardwareBuffer.close()
+                        }
+                        if (softwareBitmap == null) {
+                            setStatus("แปลงภาพหน้าจอไม่ได้")
+                            return
+                        }
+                        val maxDimension = 1800
+                        val scale = minOf(
+                            1f,
+                            maxDimension.toFloat() / maxOf(softwareBitmap.width, softwareBitmap.height)
+                        )
+                        val finalBitmap = if (scale < 1f) {
+                            Bitmap.createScaledBitmap(
+                                softwareBitmap,
+                                (softwareBitmap.width * scale).toInt().coerceAtLeast(1),
+                                (softwareBitmap.height * scale).toInt().coerceAtLeast(1),
+                                true
+                            ).also { softwareBitmap.recycle() }
+                        } else softwareBitmap
+                        ensureOcrLanguageData(finalBitmap)
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        setStatus(
+                            when (errorCode) {
+                                1 -> "จับภาพไม่ได้: หน้าจอหรือแอปนี้อาจปิดกั้นการจับภาพ"
+                                else -> "จับภาพหน้าจอไม่สำเร็จ (รหัส $errorCode)"
+                            }
+                        )
+                    }
+                }
+            )
+        } catch (error: RuntimeException) {
+            setStatus("เริ่มจับภาพหน้าจอไม่ได้: ${error.message ?: "ข้อผิดพลาด Android"}")
+        }
+    }
+
+    private fun ocrDataRoot(): File =
+        getExternalFilesDir("tesseract") ?: File(filesDir, "tesseract")
+
+    private fun ensureOcrLanguageData(bitmap: Bitmap) {
+        val dataRoot = ocrDataRoot()
+        val tessdata = File(dataRoot, "tessdata")
+        if (!tessdata.exists() && !tessdata.mkdirs()) {
+            bitmap.recycle()
+            setStatus("เตรียมโฟลเดอร์ OCR ไม่สำเร็จ")
+            return
+        }
+
+        val languages = listOf("tha", "eng")
+        val missing = languages.filter { language ->
+            val file = File(tessdata, "$language.traineddata")
+            !file.isFile || file.length() < MIN_TESSDATA_BYTES
+        }
+        if (missing.isEmpty()) {
+            runLocalOcr(bitmap)
+            return
+        }
+
+        if (ocrDownloads.isNotEmpty()) {
+            pendingOcrBitmap?.recycle()
+            pendingOcrBitmap = bitmap
+            setStatus("กำลังดาวน์โหลดชุดภาษา OCR อยู่แล้ว รอสักครู่")
+            return
+        }
+
+        pendingOcrBitmap?.recycle()
+        pendingOcrBitmap = bitmap
+        try {
+            missing.forEach { language ->
+                val request = DownloadManager.Request(
+                    Uri.parse("$TESSDATA_BASE_URL/$language.traineddata")
+                )
+                    .setTitle("RAY AI · ชุดภาษา OCR $language")
+                    .setDescription("ดาวน์โหลดภาษาเพื่ออ่านข้อความบนหน้าจอ · Wi-Fi เท่านั้น")
+                    .setAllowedOverMetered(false)
+                    .setAllowedOverRoaming(false)
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    .setDestinationInExternalFilesDir(
+                        this,
+                        "tesseract/tessdata",
+                        "$language.traineddata"
+                    )
+                val id = (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+                ocrDownloads[id] = language
+            }
+            setStatus("กำลังดาวน์โหลดชุดภาษา OCR ไทย/อังกฤษครั้งแรกผ่าน Wi-Fi", completePlanStep = false)
+            screenHandler.removeCallbacks(ocrDownloadPoll)
+            screenHandler.postDelayed(ocrDownloadPoll, OCR_POLL_INTERVAL_MS)
+        } catch (error: RuntimeException) {
+            ocrDownloads.keys.forEach { id ->
+                runCatching { (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).remove(id) }
+            }
+            ocrDownloads.clear()
+            pendingOcrBitmap?.recycle()
+            pendingOcrBitmap = null
+            setStatus("เริ่มดาวน์โหลดชุดภาษา OCR ไม่สำเร็จ: ${error.message ?: "ข้อผิดพลาด"}")
+        }
+    }
+
+    private fun pollOcrDownloads() {
+        if (ocrDownloads.isEmpty()) return
+        val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        var stillRunning = false
+        var failedLanguage: String? = null
+        val iterator = ocrDownloads.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            val cursor = runCatching {
+                manager.query(DownloadManager.Query().setFilterById(entry.key))
+            }.getOrNull()
+            if (cursor == null) {
+                failedLanguage = entry.value
+                break
+            }
+            cursor.use {
+                if (!it.moveToFirst()) {
+                    failedLanguage = entry.value
+                } else {
+                    when (it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))) {
+                        DownloadManager.STATUS_PENDING,
+                        DownloadManager.STATUS_RUNNING,
+                        DownloadManager.STATUS_PAUSED -> stillRunning = true
+                        DownloadManager.STATUS_SUCCESSFUL -> iterator.remove()
+                        DownloadManager.STATUS_FAILED -> failedLanguage = entry.value
+                    }
+                }
+            }
+            if (failedLanguage != null) break
+        }
+
+        if (failedLanguage != null) {
+            ocrDownloads.keys.forEach { id -> runCatching { manager.remove(id) } }
+            ocrDownloads.clear()
+            pendingOcrBitmap?.recycle()
+            pendingOcrBitmap = null
+            setStatus("ดาวน์โหลดชุดภาษา OCR $failedLanguage ไม่สำเร็จ ลองเชื่อม Wi-Fi แล้วสั่งอ่านภาพใหม่")
+            return
+        }
+        if (stillRunning || ocrDownloads.isNotEmpty()) {
+            screenHandler.postDelayed(ocrDownloadPoll, OCR_POLL_INTERVAL_MS)
+            return
+        }
+
+        val bitmap = pendingOcrBitmap
+        pendingOcrBitmap = null
+        if (bitmap != null) runLocalOcr(bitmap)
+    }
+
+    private fun runLocalOcr(bitmap: Bitmap) {
+        setStatus("กำลังอ่านข้อความไทย/อังกฤษจากภาพในเครื่อง...", completePlanStep = false)
+        ocrExecutor.execute {
+            var recognized = ""
+            var errorMessage: String? = null
+            val api = TessBaseAPI()
+            try {
+                if (!api.init(ocrDataRoot().absolutePath, "tha+eng")) {
+                    error("เปิดตัวอ่าน OCR ไม่สำเร็จ")
+                }
+                api.setImage(bitmap)
+                recognized = api.getUTF8Text().orEmpty().trim()
+            } catch (error: Throwable) {
+                errorMessage = error.message ?: error.javaClass.simpleName
+            } finally {
+                runCatching { api.recycle() }
+                bitmap.recycle()
+            }
+            screenHandler.post {
+                if (!errorMessage.isNullOrBlank()) {
+                    setStatus("OCR ทำงานไม่สำเร็จ: $errorMessage")
+                } else if (recognized.isBlank()) {
+                    setStatus("OCR ไม่พบข้อความที่อ่านได้บนภาพนี้")
+                } else {
+                    val screenText = "ข้อความจากภาพหน้าจอ OCR: " + recognized.take(MAX_OCR_TEXT_CHARS)
+                    getSharedPreferences(RayControlContract.PREFS, MODE_PRIVATE)
+                        .edit()
+                        .putString(RayControlContract.KEY_LAST_SCREEN_TEXT, screenText)
+                        .putLong(RayControlContract.KEY_LAST_SCREEN_AT, System.currentTimeMillis())
+                        .apply()
+                    sendBroadcast(
+                        RayControlContract.intent(this, RayControlContract.ACTION_SCREEN_CONTEXT)
+                            .putExtra(RayControlContract.EXTRA_TEXT, screenText)
+                    )
+                    setStatus("อ่านข้อความจากภาพแล้ว · ${recognized.length} ตัวอักษร ส่งคำถามต่อใน Chat ได้")
+                }
+            }
+        }
     }
 
     private fun captureScreenContext() {
@@ -478,6 +840,10 @@ class RayAccessibilityService : AccessibilityService() {
             }
             RayDeviceCommand.ReadScreen -> {
                 setStatus(readVisibleText())
+                true
+            }
+            RayDeviceCommand.CaptureScreen -> {
+                captureScreenshotAndOcr()
                 true
             }
             RayDeviceCommand.StartScreenMonitoring -> {
@@ -587,23 +953,35 @@ class RayAccessibilityService : AccessibilityService() {
     private fun askForConfirmation(message: String) {
         confirmText?.text = "$message\nกด “ยืนยัน” เมื่อแน่ใจ หรือ “ยกเลิก” เพื่อไม่ทำรายการ"
         confirmArea?.visibility = View.VISIBLE
-        setStatus("รอการยืนยันจากคุณ")
+        setStatus("รอการยืนยันจากคุณ", waitForConfirmation = true)
     }
 
     private fun cancelPending() {
+        val hadPending = pending != null
         pending = null
         confirmArea?.visibility = View.GONE
-        setStatus("ยกเลิกรายการแล้ว")
+        if (hadPending && activePlan != null) {
+            abortActivePlan("คุณยกเลิกขั้นตอนนี้ แผนจึงหยุดแล้ว")
+        } else {
+            setStatus("ยกเลิกรายการแล้ว", successOverride = false)
+        }
     }
 
     private fun runPendingAction() {
         val action = pending ?: return
         pending = null
         confirmArea?.visibility = View.GONE
-        when (action) {
-            is PendingAction.Tap -> setStatus(tapVisibleText(action.target))
-            is PendingAction.Type -> setStatus(typeIntoFocusedField(action.value))
+        planWaitingForConfirmation = false
+        planExecutingStep = activePlan != null
+        val result = when (action) {
+            is PendingAction.Tap -> tapVisibleText(action.target)
+            is PendingAction.Type -> typeIntoFocusedField(action.value)
         }
+        val success = when (action) {
+            is PendingAction.Tap -> result.contains("แล้ว") && result.startsWith("แตะ")
+            is PendingAction.Type -> result == "พิมพ์ข้อความแล้ว"
+        }
+        setStatus(result, successOverride = success)
     }
 
     private fun activeAppRoot(): AccessibilityNodeInfo? {

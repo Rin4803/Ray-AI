@@ -29,9 +29,50 @@ class RayModelResponseParserTest {
         assertEquals("สวัสดี", (output as RayModelOutput.Text).content)
     }
 
+    @Test fun parsesLocalScreenOcrAction() {
+        val output = RayModelResponseParser.parse(
+            """<RAY_ACTION>{"action":"capture_screen"}</RAY_ACTION>"""
+        )
+        assertEquals("อ่านภาพ", (output as RayModelOutput.DeviceAction).command)
+    }
+
     @Test fun doesNotTurnUnsupportedActionsIntoDeviceCommands() {
         val output = RayModelResponseParser.parse(
-            """<RAY_ACTION>{"action":"send_message","target":"hello"}</RAY_ACTION>"""
+            """<RAY_ACTION>{"action":"send_money","target":"account"}</RAY_ACTION>"""
+        )
+        assertTrue(output is RayModelOutput.Text)
+    }
+
+    @Test fun parsesAnOrderedMultiStepPlan() {
+        val output = RayModelResponseParser.parse(
+            """<RAY_PLAN>{"goal":"เปิดแอปและไปหน้าค้นหา","steps":[
+                {"action":"open_app","target":"YouTube"},
+                {"action":"tap_text","target":"ค้นหา"},
+                {"action":"type_text","target":"เพลงที่ชอบ"}
+            ]}</RAY_PLAN>"""
+        )
+        assertTrue(output is RayModelOutput.TaskPlan)
+        val plan = output as RayModelOutput.TaskPlan
+        assertEquals(3, plan.commands.size)
+        assertEquals("เปิด YouTube", plan.commands[0])
+        assertEquals("แตะ ค้นหา", plan.commands[1])
+        assertEquals("พิมพ์ เพลงที่ชอบ", plan.commands[2])
+    }
+
+    @Test fun rejectsAPlanIfAnyStepIsNotAllowlisted() {
+        val output = RayModelResponseParser.parse(
+            """<RAY_PLAN>{"goal":"test","steps":[
+                {"action":"open_app","target":"YouTube"},
+                {"action":"delete_files","target":"all"}
+            ]}</RAY_PLAN>"""
+        )
+        assertTrue(output is RayModelOutput.Text)
+    }
+
+    @Test fun rejectsPlansLongerThanSixSteps() {
+        val steps = (1..7).joinToString(",") { """{"action":"back"}""" }
+        val output = RayModelResponseParser.parse(
+            """<RAY_PLAN>{"goal":"too long","steps":[$steps]}</RAY_PLAN>"""
         )
         assertTrue(output is RayModelOutput.Text)
     }

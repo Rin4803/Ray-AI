@@ -10,8 +10,8 @@ android {
         applicationId = "com.rayxe.rayai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }
@@ -30,6 +30,7 @@ dependencies {
     // LiteRT-LM is pinned to the Qwen3-compatible version; the model is downloaded separately.
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
 
     // Pin Compose to a release compatible with AGP 8.13.2 and compileSdk 36.
     val composeBom = platform("androidx.compose:compose-bom:2025.11.00")
