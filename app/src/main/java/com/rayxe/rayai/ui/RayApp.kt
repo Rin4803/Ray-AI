@@ -9,6 +9,8 @@ import android.provider.Settings
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -44,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,6 +66,10 @@ import com.rayxe.rayai.control.RayAccessibilityService
 import com.rayxe.rayai.control.RayCommandParser
 import com.rayxe.rayai.control.RayControlContract
 import com.rayxe.rayai.core.AssistantEngine
+import com.rayxe.rayai.core.LocalAiBrain
+import com.rayxe.rayai.core.LocalAiState
+import com.rayxe.rayai.core.RayModelOutput
+import com.rayxe.rayai.core.RayModelResponseParser
 import com.rayxe.rayai.data.ChatMessage
 import com.rayxe.rayai.data.LocalStore
 import com.rayxe.rayai.data.SavedMemory
@@ -79,6 +86,8 @@ fun RayApp() {
     val context = LocalContext.current
     val store = remember { LocalStore(context) }
     val engine = remember { AssistantEngine() }
+    val brain = remember { LocalAiBrain(context) }
+    val brainState by brain.state.collectAsState()
     val messages = remember {
         mutableStateListOf<ChatMessage>().apply {
             addAll(store.loadMessages())
@@ -113,7 +122,10 @@ fun RayApp() {
     val speechOutput = remember { SpeechOutput(context) { speechOutputStatus = it } }
 
     DisposableEffect(Unit) {
-        onDispose { speechOutput.close() }
+        onDispose {
+            speechOutput.close()
+            brain.close()
+        }
     }
 
     val microphonePermission = rememberLauncherForActivityResult(
@@ -192,6 +204,48 @@ fun RayApp() {
         store.saveMessages(messages.toList())
     }
 
+    fun speakAssistantReply(answer: String) {
+        if (!voiceOutputEnabled || answer.isBlank()) return
+        if (voiceListeningEnabled) {
+            context.sendBroadcast(
+                RayControlContract.intent(context, RayControlContract.ACTION_RESULT)
+                    .putExtra(RayControlContract.EXTRA_TEXT, answer)
+            )
+        } else {
+            speechOutput.speak(answer)
+        }
+    }
+
+    fun handleBrainReply(rawReply: String) {
+        when (val output = RayModelResponseParser.parse(rawReply)) {
+            is RayModelOutput.Text -> {
+                val answer = output.content.ifBlank { "ฉันยังสร้างคำตอบไม่ได้ ลองถามอีกครั้ง" }
+                appendMessage(ChatMessage("assistant", answer))
+                speakAssistantReply(answer)
+            }
+            is RayModelOutput.DeviceAction -> {
+                if (!accessibilityEnabled) {
+                    val answer = "คำสั่งนี้ต้องเปิดสิทธิ์ Accessibility ของ RAY AI ก่อน จึงจะควบคุมแอปอื่นได้"
+                    appendMessage(ChatMessage("assistant", answer))
+                    speakAssistantReply(answer)
+                } else {
+                    val command = output.command
+                    if (RayCommandParser.parse(command) != null) {
+                        context.sendBroadcast(
+                            RayControlContract.intent(context, RayControlContract.ACTION_COMMAND)
+                                .putExtra(RayControlContract.EXTRA_TEXT, command)
+                                .putExtra(RayControlContract.EXTRA_SOURCE, "ai")
+                        )
+                    } else {
+                        val answer = "คำสั่งที่ AI เสนอไม่ตรงกับความสามารถที่ติดตั้งอยู่"
+                        appendMessage(ChatMessage("assistant", answer))
+                        speakAssistantReply(answer)
+                    }
+                }
+            }
+        }
+    }
+
     fun sendMessage(raw: String) {
         val text = raw.trim()
         if (text.isBlank()) return
@@ -202,17 +256,35 @@ fun RayApp() {
                     .putExtra(RayControlContract.EXTRA_TEXT, text)
                     .putExtra(RayControlContract.EXTRA_SOURCE, "chat")
             )
+        } else if (brainState.ready) {
+            brain.sendMessage(text, latestScreenContext, memories.map { it.text }) { result ->
+                result.onSuccess(::handleBrainReply)
+                result.onFailure { error ->
+                    val answer = "สมอง AI ตอบไม่สำเร็จ: " + (error.message ?: "ข้อผิดพลาดที่ไม่ทราบสาเหตุ")
+                    appendMessage(ChatMessage("assistant", answer))
+                    speakAssistantReply(answer)
+                }
+            }
         } else {
             val answer = engine.reply(text, memories.size)
             appendMessage(ChatMessage("assistant", answer))
-            if (voiceOutputEnabled && !voiceListeningEnabled) speechOutput.speak(answer)
+            speakAssistantReply(answer)
         }
         draft = ""
+    }
+
+    fun loadLocalAi() {
+        brain.loadModel(messages.toList(), memories.map { it.text })
+    }
+
+    fun deleteLocalAi() {
+        brain.deleteModel()
     }
 
     val currentVoiceOutputEnabled by rememberUpdatedState(voiceOutputEnabled)
     val currentVoiceListeningEnabled by rememberUpdatedState(voiceListeningEnabled)
     val currentAppendMessage by rememberUpdatedState<(ChatMessage) -> Unit> { appendMessage(it) }
+    val currentSendMessage by rememberUpdatedState<(String) -> Unit> { sendMessage(it) }
 
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
@@ -220,7 +292,13 @@ fun RayApp() {
                 when (intent?.action) {
                     RayControlContract.ACTION_TRANSCRIPT -> {
                         val spoken = intent.getStringExtra(RayControlContract.EXTRA_TEXT).orEmpty()
-                        if (spoken.isNotBlank()) currentAppendMessage(ChatMessage("user", spoken))
+                        if (spoken.isNotBlank()) {
+                            if (RayCommandParser.parse(spoken) != null) {
+                                currentAppendMessage(ChatMessage("user", spoken))
+                            } else {
+                                currentSendMessage(spoken)
+                            }
+                        }
                     }
                     RayControlContract.ACTION_RESULT -> {
                         val result = intent.getStringExtra(RayControlContract.EXTRA_TEXT).orEmpty()
@@ -283,6 +361,8 @@ fun RayApp() {
                 voiceStatus = speechOutputStatus, onSpeakMessage = { speechOutput.speak(it) },
                 voiceListeningEnabled = voiceListeningEnabled,
                 latestScreenContext = if (screenMonitoringEnabled) latestScreenContext else "",
+                brainStatus = brainState.status,
+                brainBusy = brainState.busy,
                 onDraftChange = { draft = it }, onSend = ::sendMessage,
                 onToggleListening = { if (voiceListeningEnabled) stopListening() else startListening() },
                 modifier = Modifier.padding(padding)
@@ -295,6 +375,7 @@ fun RayApp() {
             )
             RayTab.SKILLS -> SkillsScreen(
                 accessibilityEnabled = accessibilityEnabled,
+                localAiState = brainState,
                 voiceListeningEnabled = voiceListeningEnabled,
                 screenMonitoringEnabled = screenMonitoringEnabled,
                 onOpenAccessibilitySettings = ::openAccessibilitySettings,
@@ -312,6 +393,11 @@ fun RayApp() {
                 onTestVoice = { speechOutput.speak("สวัสดี ฉันคือ RAY AI นี่คือการทดสอบเสียงภาษาไทย") },
                 voiceListeningEnabled = voiceListeningEnabled,
                 onVoiceListeningChanged = { if (it) startListening() else stopListening() },
+                localAiState = brainState,
+                onDownloadLocalAi = { brain.downloadModel() },
+                onCancelLocalAiDownload = { brain.cancelDownload() },
+                onLoadLocalAi = ::loadLocalAi,
+                onDeleteLocalAi = ::deleteLocalAi,
                 screenMonitoringEnabled = screenMonitoringEnabled,
                 onScreenMonitoringChanged = ::setScreenMonitoring,
                 accessibilityEnabled = accessibilityEnabled,
@@ -332,6 +418,7 @@ fun RayApp() {
 private fun ChatScreen(
     messages: List<ChatMessage>, draft: String, speechStatus: String, voiceStatus: String,
     voiceListeningEnabled: Boolean, latestScreenContext: String,
+    brainStatus: String, brainBusy: Boolean,
     onSpeakMessage: (String) -> Unit,
     onDraftChange: (String) -> Unit, onSend: (String) -> Unit, onToggleListening: () -> Unit,
     modifier: Modifier = Modifier
@@ -352,6 +439,12 @@ private fun ChatScreen(
         Text(speechStatus, style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp))
+        Text(
+            if (brainBusy) "สมอง AI: กำลังคิด..." else "สมอง AI: $brainStatus",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (brainBusy) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp)
+        )
         Text("เสียงพูด: $voiceStatus", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp))
@@ -451,6 +544,7 @@ private fun MemoryScreen(
 @Composable
 private fun SkillsScreen(
     accessibilityEnabled: Boolean,
+    localAiState: LocalAiState,
     voiceListeningEnabled: Boolean,
     screenMonitoringEnabled: Boolean,
     onOpenAccessibilitySettings: () -> Unit,
@@ -458,7 +552,13 @@ private fun SkillsScreen(
     modifier: Modifier = Modifier
 ) {
     val skills = listOf(
-        "สนทนาออฟไลน์" to "พร้อมใช้งาน · ตอบด้วยกฎพื้นฐาน ไม่ใช่ LLM",
+        "สมอง AI ในเครื่อง" to when {
+            localAiState.ready -> "พร้อมใช้งาน · สนทนาและวางคำสั่งพื้นฐานแบบออฟไลน์"
+            localAiState.modelAvailable -> "ดาวน์โหลดโมเดลแล้ว · กดโหลดได้ใน Settings"
+            localAiState.downloading -> "กำลังดาวน์โหลดโมเดล"
+            else -> "ยังไม่ได้ติดตั้ง · ดาวน์โหลดได้ใน Settings"
+        },
+        "ระบบสำรองออฟไลน์" to "ทำงานด้วยกฎพื้นฐานเมื่อยังไม่ได้โหลดโมเดล AI",
         "ความจำในเครื่อง" to "พร้อมใช้งาน · บันทึกและลบข้อมูลได้",
         "รับเสียงต่อเนื่อง" to if (voiceListeningEnabled) "เปิดอยู่ · หยุดได้จาก Chat หรือการแจ้งเตือน" else "ปิดอยู่ · เปิดได้จาก Chat หรือ Settings",
         "ติดตามข้อความหน้าจอ" to if (screenMonitoringEnabled) "เปิดอยู่ · อ่านเฉพาะข้อความที่ Android เปิดเผย" else "ปิดอยู่ · เปิดได้จาก Settings",
@@ -505,6 +605,11 @@ private fun SettingsScreen(
     voiceOutputEnabled: Boolean, onVoiceOutputChanged: (Boolean) -> Unit,
     voiceStatus: String, onTestVoice: () -> Unit,
     voiceListeningEnabled: Boolean, onVoiceListeningChanged: (Boolean) -> Unit,
+    localAiState: LocalAiState,
+    onDownloadLocalAi: () -> Unit,
+    onCancelLocalAiDownload: () -> Unit,
+    onLoadLocalAi: () -> Unit,
+    onDeleteLocalAi: () -> Unit,
     screenMonitoringEnabled: Boolean, onScreenMonitoringChanged: (Boolean) -> Unit,
     accessibilityEnabled: Boolean,
     onOpenAccessibilitySettings: () -> Unit,
@@ -512,7 +617,11 @@ private fun SettingsScreen(
     onClearChat: () -> Unit, modifier: Modifier = Modifier
 ) {
     var showClearDialog by remember { mutableStateOf(false) }
-    Column(modifier = modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    var showDeleteModelDialog by remember { mutableStateOf(false) }
+    Column(
+        modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
         Text("Settings", style = MaterialTheme.typography.headlineSmall)
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Row(
@@ -534,6 +643,44 @@ private fun SettingsScreen(
                 Text("รุ่นนี้เก็บแชตและความจำไว้ในพื้นที่ส่วนตัวของแอป ไม่มีการอัปโหลดเนื้อหาแชต")
                 Text("เมื่อเปิดฟังต่อเนื่อง จะมีการแจ้งเตือนค้างและหยุดได้จากปุ่มหยุดฟัง การรู้จำเสียงอาจใช้อินเทอร์เน็ตตามบริการในเครื่อง",
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(
+                Modifier.fillMaxWidth().padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("สมอง AI ในเครื่อง", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Qwen3-0.6B · ดาวน์โหลดครั้งแรกประมาณ 586 MB · หลังติดตั้งแล้วตอบคำถามได้โดยไม่ต้องใช้อินเทอร์เน็ต",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(localAiState.status, color = MaterialTheme.colorScheme.secondary)
+                localAiState.error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error)
+                }
+                when {
+                    localAiState.downloading -> {
+                        Text("ดาวน์โหลดแล้ว " + localAiState.downloadProgress + "%")
+                        TextButton(onClick = onCancelLocalAiDownload) { Text("ยกเลิกดาวน์โหลด") }
+                    }
+                    localAiState.loading -> {
+                        Text("กำลังเตรียมโมเดลใน RAM · อาจใช้เวลาสักครู่")
+                    }
+                    localAiState.ready -> {
+                        Text("พร้อมสนทนาแบบออฟไลน์ · ข้อมูลแชตไม่ถูกส่งไปยังเซิร์ฟเวอร์ AI")
+                        TextButton(onClick = { showDeleteModelDialog = true }) { Text("ลบโมเดลเพื่อคืนพื้นที่") }
+                    }
+                    localAiState.modelAvailable -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onLoadLocalAi) { Text("โหลดสมอง AI") }
+                            TextButton(onClick = { showDeleteModelDialog = true }) { Text("ลบโมเดล") }
+                        }
+                    }
+                    else -> {
+                        Button(onClick = onDownloadLocalAi) { Text("ดาวน์โหลดโมเดล AI ผ่าน Wi-Fi") }
+                    }
+                }
             }
         }
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
@@ -591,6 +738,19 @@ private fun SettingsScreen(
             }
         }
         Button(onClick = { showClearDialog = true }) { Text("ล้างประวัติแชต") }
+    }
+    if (showDeleteModelDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteModelDialog = false },
+            title = { Text("ลบโมเดล AI ออกจากเครื่อง?") },
+            text = { Text("ไฟล์โมเดลประมาณ 586 MB จะถูกลบ แชตและความจำของคุณจะยังคงอยู่") },
+            confirmButton = {
+                TextButton(onClick = { onDeleteLocalAi(); showDeleteModelDialog = false }) { Text("ลบโมเดล") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteModelDialog = false }) { Text("ยกเลิก") }
+            }
+        )
     }
     if (showClearDialog) {
         AlertDialog(

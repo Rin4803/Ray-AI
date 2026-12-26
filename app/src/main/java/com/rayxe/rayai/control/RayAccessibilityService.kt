@@ -27,7 +27,6 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
-import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -360,7 +359,7 @@ class RayAccessibilityService : AccessibilityService() {
                         val command = intent.getStringExtra(RayControlContract.EXTRA_TEXT).orEmpty()
                         val source = intent.getStringExtra(RayControlContract.EXTRA_SOURCE).orEmpty()
                         if (command.isBlank()) return
-                        if (source == "voice" && panel == null) showPanel()
+                        if (panel == null) showPanel()
                         if (!processCommand(command)) {
                             setStatus("ยังไม่เข้าใจคำสั่งนี้: \"$command\" · ลองเปิดแอป อ่านหน้าจอ แตะ พิมพ์ หรือเลื่อน")
                         }

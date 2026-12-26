@@ -11,9 +11,18 @@
 ## Current source modules
 
 - `ui`: Compose screens and navigation.
-- `core`: lightweight offline response fallback.
+- `core/AssistantEngine`: deterministic local fallback when the model is not ready.
+- `core/LocalAiBrain`: optional Qwen3-0.6B model lifecycle, Wi-Fi-only model download, local inference, bounded context and local memory prompt.
+- `core/RayModelResponseParser`: converts a strict, allowlisted model action format into one supported device command.
 - `data`: app-private chat and memory persistence.
-- `voice`: user-triggered speech recognition and Android text-to-speech.
+- `voice`: user-started continuous speech recognition and Android text-to-speech.
+- `control`: user-enabled Accessibility service, visible floating panel, text reading, and guarded device actions.
+
+## Local AI model
+
+The current on-device model is Qwen3-0.6B through LiteRT-LM. The approximately 586 MB model file is downloaded separately from the APK and stored in app-specific external files. Inference uses the CPU backend by default for compatibility. The model can be removed from Settings without deleting chat history or saved memories.
+
+The model is a small offline assistant, not a cloud-scale system. The model-assisted action planner currently emits a single supported action from a fixed allowlist; it cannot autonomously complete arbitrary multi-step workflows.
 
 ## Target architecture
 
@@ -28,13 +37,14 @@
 ## Request lifecycle
 
 1. Receive text or user-started speech.
-2. Build bounded context from recent conversation and selected memories.
-3. Route to a local skill or an AI provider.
-4. Ask before high-impact actions.
-5. Execute with timeouts and explicit permission checks.
-6. Verify the result and report success or failure.
-7. Save conversation locally under the user's retention settings.
+2. Build bounded context from recent conversation, selected memories, and optional visible screen text.
+3. Route deterministic commands to a local skill, or use the local language model for general chat and supported one-step action planning.
+4. Validate any proposed device action against the strict allowlist.
+5. Ask before actions that modify app content or otherwise have external effects.
+6. Execute with timeouts and explicit permission checks.
+7. Verify the result and report success or failure.
+8. Save conversation locally under the user's retention settings.
 
 ## Current scope
 
-The first milestone does not include arbitrary app control, continuous wake-word listening, online search, cross-app audio capture, local LLM inference, or screen overlays. These need separate designs and device testing.
+The current milestone includes optional on-device text LLM inference, continuous user-started voice, basic one-step Android actions and local accessibility text monitoring. It does not include a wake-word detector, arbitrary visual game understanding, unrestricted multi-step automation, online search, or cross-app audio capture.

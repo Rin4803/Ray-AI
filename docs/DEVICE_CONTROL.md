@@ -1,5 +1,11 @@
 # RAY AI — Voice and Android app control
 
+## Local language model
+
+RAY can optionally download Qwen3-0.6B in LiteRT-LM format. The model file is kept outside the APK and downloaded through Wi-Fi-only DownloadManager. After the download, the user must explicitly load it from Settings. Chat text and local memories passed to this model are processed on-device; this integration does not call a cloud AI API.
+
+The model may return one action from a strict allowlist. RAY parses that response and passes it to the existing Accessibility service. Unsupported, malformed, sensitive or multi-step action requests are not executed. The model is a small language model and may misunderstand requests; it is not an unrestricted agent.
+
 ## Continuous voice mode
 
 - The user turns continuous listening on from the visible RAY app.
@@ -26,12 +32,12 @@ Examples:
 - Scroll: `เลื่อนขึ้น`, `เลื่อนลง`.
 - Tap a visible label or type into the focused field: `แตะ ค้นหา`, `พิมพ์ สวัสดี`.
 
-The command parser is a limited Thai/English phrase recognizer, not a general-purpose AI planner. Multi-step game navigation, visual object recognition, posting media and file sharing need additional vision, planning and app-specific integrations.
+The model-assisted planner currently supports one action at a time from this allowlist. Multi-step game navigation, visual object recognition, posting media and file sharing need additional vision, planning and app-specific integrations.
 
 ## Safety and privacy
 
 - The floating RAY control remains visible while Accessibility is enabled.
 - Screen monitoring and continuous listening are off by default and can be stopped.
-- Passwords and OTP fields are not read or typed. Payment, purchase, transfer, delete and account-security actions are blocked.
+- Password and OTP fields are not read or typed. Payment, purchase, transfer, delete and account-security actions are blocked.
 - Taps that may send, post, share or publish show a confirmation before execution.
 - The service does not force-stop other apps.

@@ -26,7 +26,6 @@ import com.rayxe.rayai.R
 import com.rayxe.rayai.control.RayControlContract
 import com.rayxe.rayai.control.RayCommandParser
 import com.rayxe.rayai.control.RayAccessibilityService
-import com.rayxe.rayai.core.AssistantEngine
 
 /**
  * Visible, user-started continuous speech session.
@@ -241,12 +240,6 @@ class RayVoiceService : Service() {
                                         .putExtra(RayControlContract.EXTRA_TEXT, "ต้องเปิดสิทธิ์ Accessibility ของ RAY AI ก่อนจึงจะควบคุมแอปอื่นได้")
                                 )
                             }
-                        } else {
-                            val reply = AssistantEngine().reply(spoken)
-                            sendBroadcast(
-                                RayControlContract.intent(this@RayVoiceService, RayControlContract.ACTION_RESULT)
-                                    .putExtra(RayControlContract.EXTRA_TEXT, reply)
-                            )
                         }
                     }
                     scheduleRestart(500L)
