@@ -31,4 +31,11 @@ class RayAiModeTest {
         assertEquals("gpt-6-luna", RayRemoteSettings.DEFAULT_OPENAI_MODEL)
         assertEquals("claude-sonnet-5-5", RayRemoteSettings.DEFAULT_ANTHROPIC_MODEL)
     }
+
+    @Test
+    fun softwareTasksUseTheSoftwareSpecialistRoute() {
+        assertEquals(true, RayTaskRouter.isSoftwareDevelopment("ช่วยแก้บั๊ก Kotlin ใน Android app"))
+        assertEquals(true, RayTaskRouter.isSoftwareDevelopment("Please debug this Python function"))
+        assertEquals(false, RayTaskRouter.isSoftwareDevelopment("ช่วยสรุปประวัติศาสตร์ให้หน่อย"))
+    }
 }
