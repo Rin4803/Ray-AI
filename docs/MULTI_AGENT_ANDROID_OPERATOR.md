@@ -1,7 +1,24 @@
 # Multi-provider AI and Android operator design
 
-**Status: design proposal — not implemented by this document.**  
-This document defines the next architecture step for RAY AI. It does not claim that the features below are already available in the APK.
+**Status: first implementation is present on branch `feat/multi-agent-android-operator` (Draft PR #1).**  
+The provider adapters, encrypted API-key vault, Settings controls, bounded ChatGPT/Claude collaboration, and routing into the existing RAY parser are implemented in this branch. The remaining architecture below is a target design, not a claim that every listed capability is already implemented or device-tested.
+
+## Implemented in this branch
+
+- Local-only, OpenAI, Claude, and collaborative modes; Local-only remains the default.
+- OpenAI Responses API and Anthropic Messages API adapters.
+- API credentials encrypted using AES-GCM with an Android Keystore key.
+- Optional screen-context and memory sharing, both disabled by default. Conversation history is not sent by the new provider path.
+- Collaborative mode starts two independent specialist requests in parallel, then performs one bounded synthesis request (three API calls per user request).
+- Remote model output is fed into the existing RAY response parser, action allowlist, Accessibility service, and confirmation flow.
+- Unit tests cover mode restoration and privacy defaults.
+
+## Not implemented or not verified yet
+
+- Automatic model selection based on per-task benchmarks or capability scores; provider mode is currently selected manually.
+- A general-purpose provider plugin registry, per-category routing, rich multimodal/screen understanding, and dynamically adaptive UI re-planning.
+- Physical-device verification on Android 13, real API-key validation, and live OpenAI/Anthropic requests.
+- End-to-end cancellation/retry controls for remote requests and provider-specific usage/cost metering.
 
 ## Goal
 
