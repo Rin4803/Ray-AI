@@ -235,7 +235,7 @@ class AnthropicMessagesProvider : RayTextModelProvider {
 
     private companion object {
         const val ANTHROPIC_ENDPOINT = "https://api.anthropic.com/v1/messages"
-        const val ANTHROPIC_VERSION = "2023-06-01"
+        const val ANTHROPIC_VERSION = "2026-10-21"
     }
 }
 
