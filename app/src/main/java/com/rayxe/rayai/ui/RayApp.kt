@@ -54,12 +54,15 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.rayxe.rayai.control.RayAccessibilityService
@@ -70,11 +73,15 @@ import com.rayxe.rayai.core.LocalAiBrain
 import com.rayxe.rayai.core.LocalAiState
 import com.rayxe.rayai.core.RayModelOutput
 import com.rayxe.rayai.core.RayModelResponseParser
+import com.rayxe.rayai.core.RayAiMode
+import com.rayxe.rayai.core.RayMultiAgentCoordinator
+import com.rayxe.rayai.core.RayRemoteSettings
 import com.rayxe.rayai.data.ChatMessage
 import com.rayxe.rayai.data.LocalStore
 import com.rayxe.rayai.data.SavedMemory
 import com.rayxe.rayai.voice.RayVoiceService
 import com.rayxe.rayai.voice.SpeechOutput
+import kotlinx.coroutines.launch
 
 private enum class RayTab(val title: String, val symbol: String) {
     CHAT("Chat", "◉"), MEMORY("Memory", "▤"), SKILLS("Skills", "◇"), SETTINGS("Settings", "⚙")
@@ -96,6 +103,13 @@ fun RayApp() {
     val engine = remember { AssistantEngine() }
     val brain = remember { LocalAiBrain(context) }
     val brainState by brain.state.collectAsState()
+    val remoteCoordinator = remember { RayMultiAgentCoordinator(context) }
+    var remoteSettings by remember { mutableStateOf(remoteCoordinator.settingsStore.load()) }
+    var openAiKeyConfigured by remember { mutableStateOf(remoteCoordinator.keyVault.hasKey(RayMultiAgentCoordinator.PROVIDER_OPENAI)) }
+    var claudeKeyConfigured by remember { mutableStateOf(remoteCoordinator.keyVault.hasKey(RayMultiAgentCoordinator.PROVIDER_ANTHROPIC)) }
+    var remoteStatus by remember { mutableStateOf("โหมด Local AI เท่านั้น · ไม่มีการเรียก API ภายนอก") }
+    var remoteBusy by remember { mutableStateOf(false) }
+    val remoteScope = rememberCoroutineScope()
     val messages = remember {
         mutableStateListOf<ChatMessage>().apply {
             addAll(store.loadMessages())
@@ -297,6 +311,41 @@ fun RayApp() {
         }
     }
 
+    fun requestAiResponse(
+        prompt: String,
+        screenContext: String = "",
+        selectedMemories: List<String> = emptyList(),
+        onProgress: (String) -> Unit = {},
+        onComplete: (Result<String>) -> Unit
+    ) {
+        if (remoteSettings.mode == RayAiMode.LOCAL_ONLY) {
+            brain.sendMessage(prompt, screenContext, selectedMemories, onProgress, onComplete)
+            return
+        }
+        if (remoteBusy) {
+            onComplete(Result.failure(IllegalStateException("RAY กำลังรอคำตอบจาก AI ภายนอกอยู่")))
+            return
+        }
+        if (!remoteCoordinator.isConfigured(remoteSettings.mode)) {
+            onComplete(Result.failure(IllegalStateException("ยังไม่ได้ตั้งค่า API key ของ AI ที่เลือก ไปที่ Settings > AI หลายค่าย")))
+            return
+        }
+        remoteBusy = true
+        onProgress("กำลังส่งคำขอให้ AI ภายนอก · โหมด " + remoteSettings.mode.label)
+        remoteScope.launch {
+            val result = runCatching {
+                remoteCoordinator.answer(prompt, screenContext, selectedMemories)
+            }
+            remoteBusy = false
+            remoteStatus = if (result.isSuccess) {
+                "คำขอสำเร็จ · " + remoteSettings.mode.label
+            } else {
+                "คำขอไม่สำเร็จ · " + (result.exceptionOrNull()?.message ?: "ข้อผิดพลาด")
+            }
+            onComplete(result)
+        }
+    }
+
     fun sendMessage(raw: String) {
         val text = raw.trim()
         if (text.isBlank()) return
@@ -307,11 +356,36 @@ fun RayApp() {
                     .putExtra(RayControlContract.EXTRA_TEXT, text)
                     .putExtra(RayControlContract.EXTRA_SOURCE, "chat")
             )
-        } else if (brainState.busy) {
+        } else if (brainState.busy || remoteBusy) {
             appendMessage(ChatMessage(
                 "assistant",
                 "RAY กำลังตอบคำถามก่อนหน้าอยู่ ข้อความใหม่นี้ยังไม่ได้ส่ง กรุณาส่งอีกครั้งเมื่อสถานะกลับมาพร้อม"
             ))
+        } else if (remoteSettings.mode != RayAiMode.LOCAL_ONLY) {
+            val placeholder = ChatMessage("assistant", "กำลังเริ่มคิด...")
+            messages.add(placeholder)
+            val requestScreenContext = if (
+                screenMonitoringEnabled && shouldAttachScreenContext(text)
+            ) latestScreenContext else ""
+            requestAiResponse(
+                text,
+                requestScreenContext,
+                memories.map { it.text },
+                onProgress = { partial ->
+                    val index = messages.indexOfLast { it.createdAt == placeholder.createdAt }
+                    if (index >= 0) messages[index] = placeholder.copy(content = partial)
+                }
+            ) { result ->
+                val placeholderIndex = messages.indexOfLast { it.createdAt == placeholder.createdAt }
+                if (placeholderIndex >= 0) messages.removeAt(placeholderIndex)
+                store.saveMessages(messages.toList())
+                result.onSuccess(::handleBrainReply)
+                result.onFailure { error ->
+                    val answer = "AI ตอบไม่สำเร็จ: " + (error.message ?: "ข้อผิดพลาดที่ไม่ทราบสาเหตุ")
+                    appendMessage(ChatMessage("assistant", answer))
+                    speakAssistantReply(answer)
+                }
+            }
         } else if (brainState.ready) {
             val placeholder = ChatMessage("assistant", "กำลังเริ่มคิด...")
             messages.add(placeholder)
@@ -401,7 +475,7 @@ fun RayApp() {
                             ถ้างานเสร็จแล้ว หรือไม่สามารถทำต่อโดยไม่เดา ให้ตอบ <RAY_DONE>บอกผู้ใช้สั้น ๆ ว่าเสร็จหรือควรทำอะไรต่อ</RAY_DONE>
                             ห้ามส่งแผนหลายขั้นในรอบนี้ ห้ามอ้างว่าทำสำเร็จก่อน Android ยืนยัน และห้ามทำคำสั่งที่ไม่อยู่ในรายการอนุญาต
                         """.trimIndent()
-                        brain.sendMessage(prompt, screen, memories.map { it.text }) { result ->
+                        requestAiResponse(prompt, screen, memories.map { it.text }) { result ->
                             result.onSuccess { raw ->
                                 when (val output = RayModelResponseParser.parse(raw)) {
                                     is RayModelOutput.DeviceAction -> {
@@ -516,7 +590,7 @@ fun RayApp() {
                 voiceListeningEnabled = voiceListeningEnabled,
                 latestScreenContext = if (screenMonitoringEnabled) latestScreenContext else "",
                 brainStatus = brainState.status,
-                brainBusy = brainState.busy,
+                brainBusy = brainState.busy || remoteBusy,
                 onDraftChange = { draft = it }, onSend = ::sendMessage,
                 onToggleListening = { if (voiceListeningEnabled) stopListening() else startListening() },
                 modifier = Modifier.padding(padding)
@@ -558,6 +632,53 @@ fun RayApp() {
                 accessibilityEnabled = accessibilityEnabled,
                 onOpenAccessibilitySettings = ::openAccessibilitySettings,
                 onRefreshAccessibilityStatus = ::refreshAccessibilityStatus,
+                remoteSettings = remoteSettings,
+                openAiKeyConfigured = openAiKeyConfigured,
+                claudeKeyConfigured = claudeKeyConfigured,
+                remoteStatus = remoteStatus,
+                onRemoteModeChanged = { mode ->
+                    remoteCoordinator.settingsStore.saveMode(mode)
+                    remoteSettings = remoteCoordinator.settingsStore.load()
+                    remoteStatus = "เลือกโหมด " + mode.label
+                },
+                onSaveOpenAiKey = { key ->
+                    runCatching {
+                        remoteCoordinator.keyVault.save(RayMultiAgentCoordinator.PROVIDER_OPENAI, key)
+                        openAiKeyConfigured = true
+                    }.exceptionOrNull()?.message
+                },
+                onRemoveOpenAiKey = {
+                    remoteCoordinator.keyVault.remove(RayMultiAgentCoordinator.PROVIDER_OPENAI)
+                    openAiKeyConfigured = false
+                    remoteStatus = "ลบ OpenAI API key แล้ว"
+                },
+                onSaveClaudeKey = { key ->
+                    runCatching {
+                        remoteCoordinator.keyVault.save(RayMultiAgentCoordinator.PROVIDER_ANTHROPIC, key)
+                        claudeKeyConfigured = true
+                    }.exceptionOrNull()?.message
+                },
+                onRemoveClaudeKey = {
+                    remoteCoordinator.keyVault.remove(RayMultiAgentCoordinator.PROVIDER_ANTHROPIC)
+                    claudeKeyConfigured = false
+                    remoteStatus = "ลบ Claude API key แล้ว"
+                },
+                onOpenAiModelChanged = { model ->
+                    remoteCoordinator.settingsStore.saveOpenAiModel(model)
+                    remoteSettings = remoteCoordinator.settingsStore.load()
+                },
+                onClaudeModelChanged = { model ->
+                    remoteCoordinator.settingsStore.saveAnthropicModel(model)
+                    remoteSettings = remoteCoordinator.settingsStore.load()
+                },
+                onRemoteScreenShareChanged = { enabled ->
+                    remoteCoordinator.settingsStore.setShareScreenContext(enabled)
+                    remoteSettings = remoteCoordinator.settingsStore.load()
+                },
+                onRemoteMemoryShareChanged = { enabled ->
+                    remoteCoordinator.settingsStore.setShareMemories(enabled)
+                    remoteSettings = remoteCoordinator.settingsStore.load()
+                },
                 onClearChat = {
                     messages.clear()
                     store.clearMessages()
@@ -774,9 +895,27 @@ private fun SettingsScreen(
     accessibilityEnabled: Boolean,
     onOpenAccessibilitySettings: () -> Unit,
     onRefreshAccessibilityStatus: () -> Unit,
+    remoteSettings: RayRemoteSettings,
+    openAiKeyConfigured: Boolean,
+    claudeKeyConfigured: Boolean,
+    remoteStatus: String,
+    onRemoteModeChanged: (RayAiMode) -> Unit,
+    onSaveOpenAiKey: (String) -> String?,
+    onRemoveOpenAiKey: () -> Unit,
+    onSaveClaudeKey: (String) -> String?,
+    onRemoveClaudeKey: () -> Unit,
+    onOpenAiModelChanged: (String) -> Unit,
+    onClaudeModelChanged: (String) -> Unit,
+    onRemoteScreenShareChanged: (Boolean) -> Unit,
+    onRemoteMemoryShareChanged: (Boolean) -> Unit,
     onClearChat: () -> Unit, modifier: Modifier = Modifier
 ) {
     var showClearDialog by remember { mutableStateOf(false) }
+    var openAiKeyDraft by remember { mutableStateOf("") }
+    var claudeKeyDraft by remember { mutableStateOf("") }
+    var openAiModelDraft by remember(remoteSettings.openAiModel) { mutableStateOf(remoteSettings.openAiModel) }
+    var claudeModelDraft by remember(remoteSettings.anthropicModel) { mutableStateOf(remoteSettings.anthropicModel) }
+    var providerInputStatus by remember { mutableStateOf("") }
     var showDeleteModelDialog by remember { mutableStateOf(false) }
     var showMobileDownloadDialog by remember { mutableStateOf(false) }
     Column(
@@ -801,7 +940,7 @@ private fun SettingsScreen(
             Column(Modifier.fillMaxWidth().padding(14.dp)) {
                 Text("ความเป็นส่วนตัว", fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
-                Text("รุ่นนี้เก็บแชตและความจำไว้ในพื้นที่ส่วนตัวของแอป ไม่มีการอัปโหลดเนื้อหาแชต")
+                Text("โหมด Local AI เก็บแชตและความจำไว้ในเครื่อง ส่วนโหมด OpenAI / Claude จะส่งเฉพาะข้อความที่จำเป็นตามตัวเลือกการแชร์")
                 Text("เมื่อเปิดฟังต่อเนื่อง จะมีการแจ้งเตือนค้างและหยุดได้จากปุ่มหยุดฟัง การรู้จำเสียงอาจใช้อินเทอร์เน็ตตามบริการในเครื่อง",
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -837,7 +976,7 @@ private fun SettingsScreen(
                         Text("กำลังเตรียมโมเดลใน RAM · อาจใช้เวลาสักครู่")
                     }
                     localAiState.ready -> {
-                        Text("พร้อมสนทนาแบบออฟไลน์ · ข้อมูลแชตไม่ถูกส่งไปยังเซิร์ฟเวอร์ AI")
+                        Text("พร้อมสนทนาแบบออฟไลน์ · โหมดนี้ไม่ส่งคำถามไปยัง API ภายนอก")
                         TextButton(onClick = { showDeleteModelDialog = true }) { Text("ลบโมเดลเพื่อคืนพื้นที่") }
                     }
                     localAiState.modelAvailable -> {
@@ -857,6 +996,122 @@ private fun SettingsScreen(
                         }
                     }
                 }
+            }
+        }
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(
+                Modifier.fillMaxWidth().padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("AI หลายค่าย", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "เลือกให้ RAY ใช้ Local AI, OpenAI, Claude หรือให้ ChatGPT และ Claude ช่วยกันตรวจคำตอบ โหมด Local เป็นค่าเริ่มต้น",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                RayAiMode.entries.forEach { mode ->
+                    if (remoteSettings.mode == mode) {
+                        Button(onClick = { onRemoteModeChanged(mode) }, modifier = Modifier.fillMaxWidth()) {
+                            Text("✓ " + mode.label)
+                        }
+                    } else {
+                        TextButton(onClick = { onRemoteModeChanged(mode) }) {
+                            Text(mode.label)
+                        }
+                    }
+                }
+                Text(remoteStatus, color = MaterialTheme.colorScheme.secondary)
+                Text(
+                    "OpenAI: " + if (openAiKeyConfigured) "บันทึก API key แล้ว" else "ยังไม่ได้ตั้งค่า API key",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = openAiKeyDraft,
+                    onValueChange = { openAiKeyDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("OpenAI API key") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        providerInputStatus = onSaveOpenAiKey(openAiKeyDraft)
+                            ?: "บันทึก OpenAI API key แบบเข้ารหัสแล้ว"
+                        if (providerInputStatus.startsWith("บันทึก")) openAiKeyDraft = ""
+                    }) { Text("บันทึก OpenAI key") }
+                    if (openAiKeyConfigured) {
+                        TextButton(onClick = onRemoveOpenAiKey) { Text("ลบ key") }
+                    }
+                }
+                Text(
+                    "Claude: " + if (claudeKeyConfigured) "บันทึก API key แล้ว" else "ยังไม่ได้ตั้งค่า API key",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = claudeKeyDraft,
+                    onValueChange = { claudeKeyDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Claude API key") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        providerInputStatus = onSaveClaudeKey(claudeKeyDraft)
+                            ?: "บันทึก Claude API key แบบเข้ารหัสแล้ว"
+                        if (providerInputStatus.startsWith("บันทึก")) claudeKeyDraft = ""
+                    }) { Text("บันทึก Claude key") }
+                    if (claudeKeyConfigured) {
+                        TextButton(onClick = onRemoveClaudeKey) { Text("ลบ key") }
+                    }
+                }
+                OutlinedTextField(
+                    value = openAiModelDraft,
+                    onValueChange = { openAiModelDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("OpenAI model ID") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = claudeModelDraft,
+                    onValueChange = { claudeModelDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Claude model ID") },
+                    singleLine = true
+                )
+                TextButton(onClick = {
+                    onOpenAiModelChanged(openAiModelDraft)
+                    onClaudeModelChanged(claudeModelDraft)
+                    providerInputStatus = "บันทึกชื่อโมเดลแล้ว"
+                }) { Text("บันทึกชื่อโมเดล") }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("อนุญาตแชร์ข้อความหน้าจอ")
+                        Text("ปิดไว้เป็นค่าเริ่มต้น", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(
+                        checked = remoteSettings.shareScreenContext,
+                        onCheckedChange = onRemoteScreenShareChanged
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("อนุญาตแชร์ความจำ")
+                        Text("ปิดไว้เป็นค่าเริ่มต้น", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(
+                        checked = remoteSettings.shareMemories,
+                        onCheckedChange = onRemoteMemoryShareChanged
+                    )
+                }
+                if (providerInputStatus.isNotBlank()) {
+                    Text(providerInputStatus, color = MaterialTheme.colorScheme.secondary)
+                }
+                Text(
+                    "API key ถูกเข้ารหัสด้วย Android Keystore ก่อนเก็บในเครื่อง คำขอ AI ภายนอกอาจมีค่าใช้จ่ายตามผู้ให้บริการ การใช้โหมดร่วมมือเรียก OpenAI สองครั้งและ Claude หนึ่งครั้งต่อคำขอ",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
