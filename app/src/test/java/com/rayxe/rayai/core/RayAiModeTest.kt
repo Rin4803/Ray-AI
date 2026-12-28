@@ -1,0 +1,27 @@
+package com.rayxe.rayai.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class RayAiModeTest {
+    @Test
+    fun unknownOrMissingStoredModeFallsBackToLocalOnly() {
+        assertEquals(RayAiMode.LOCAL_ONLY, RayAiMode.fromStored(null))
+        assertEquals(RayAiMode.LOCAL_ONLY, RayAiMode.fromStored("not-a-provider"))
+    }
+
+    @Test
+    fun everySupportedModeCanBeRestored() {
+        RayAiMode.entries.forEach { mode ->
+            assertEquals(mode, RayAiMode.fromStored(mode.name))
+        }
+    }
+
+    @Test
+    fun remoteContextSharingIsDisabledByDefault() {
+        val settings = RayRemoteSettings()
+        assertEquals(RayAiMode.LOCAL_ONLY, settings.mode)
+        assertEquals(false, settings.shareScreenContext)
+        assertEquals(false, settings.shareMemories)
+    }
+}
