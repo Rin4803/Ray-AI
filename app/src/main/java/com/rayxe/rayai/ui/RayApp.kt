@@ -315,6 +315,7 @@ fun RayApp() {
         prompt: String,
         screenContext: String = "",
         selectedMemories: List<String> = emptyList(),
+        chatHistory: List<ChatMessage> = emptyList(),
         onProgress: (String) -> Unit = {},
         onComplete: (Result<String>) -> Unit
     ) {
@@ -334,7 +335,7 @@ fun RayApp() {
         onProgress("กำลังส่งคำขอให้ AI ภายนอก · โหมด " + remoteSettings.mode.label)
         remoteScope.launch {
             val result = runCatching {
-                remoteCoordinator.answer(prompt, screenContext, selectedMemories)
+                remoteCoordinator.answer(prompt, screenContext, selectedMemories, chatHistory)
             }
             remoteBusy = false
             remoteStatus = if (result.isSuccess) {
@@ -371,6 +372,7 @@ fun RayApp() {
                 text,
                 requestScreenContext,
                 memories.map { it.text },
+                chatHistory = messages.toList().dropLast(1),
                 onProgress = { partial ->
                     val index = messages.indexOfLast { it.createdAt == placeholder.createdAt }
                     if (index >= 0) messages[index] = placeholder.copy(content = partial)
@@ -475,7 +477,7 @@ fun RayApp() {
                             ถ้างานเสร็จแล้ว หรือไม่สามารถทำต่อโดยไม่เดา ให้ตอบ <RAY_DONE>บอกผู้ใช้สั้น ๆ ว่าเสร็จหรือควรทำอะไรต่อ</RAY_DONE>
                             ห้ามส่งแผนหลายขั้นในรอบนี้ ห้ามอ้างว่าทำสำเร็จก่อน Android ยืนยัน และห้ามทำคำสั่งที่ไม่อยู่ในรายการอนุญาต
                         """.trimIndent()
-                        requestAiResponse(prompt, screen, memories.map { it.text }) { result ->
+                        requestAiResponse(prompt, screen, memories.map { it.text }, chatHistory = messages.toList()) { result ->
                             result.onSuccess { raw ->
                                 when (val output = RayModelResponseParser.parse(raw)) {
                                     is RayModelOutput.DeviceAction -> {
@@ -677,6 +679,10 @@ fun RayApp() {
                 },
                 onRemoteMemoryShareChanged = { enabled ->
                     remoteCoordinator.settingsStore.setShareMemories(enabled)
+                    remoteSettings = remoteCoordinator.settingsStore.load()
+                },
+                onRemoteHistoryShareChanged = { enabled ->
+                    remoteCoordinator.settingsStore.setShareConversationHistory(enabled)
                     remoteSettings = remoteCoordinator.settingsStore.load()
                 },
                 onClearChat = {
@@ -908,6 +914,7 @@ private fun SettingsScreen(
     onClaudeModelChanged: (String) -> Unit,
     onRemoteScreenShareChanged: (Boolean) -> Unit,
     onRemoteMemoryShareChanged: (Boolean) -> Unit,
+    onRemoteHistoryShareChanged: (Boolean) -> Unit,
     onClearChat: () -> Unit, modifier: Modifier = Modifier
 ) {
     var showClearDialog by remember { mutableStateOf(false) }
@@ -1103,6 +1110,16 @@ private fun SettingsScreen(
                     Switch(
                         checked = remoteSettings.shareMemories,
                         onCheckedChange = onRemoteMemoryShareChanged
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("อนุญาตแชร์ประวัติแชต")
+                        Text("ส่งเฉพาะ 8 ข้อความล่าสุด เมื่อเปิดใช้งาน", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(
+                        checked = remoteSettings.shareConversationHistory,
+                        onCheckedChange = onRemoteHistoryShareChanged
                     )
                 }
                 if (providerInputStatus.isNotBlank()) {
