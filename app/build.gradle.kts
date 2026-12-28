@@ -10,8 +10,8 @@ android {
         applicationId = "com.rayxe.rayai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.10.4"
+        versionCode = 15
+        versionName = "0.11.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a"))
