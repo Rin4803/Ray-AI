@@ -21,6 +21,14 @@ This guide applies to the feature branch / Draft PR #1. The default mode is Loca
 
 If a key is missing or the provider rejects it, RAY reports an error and does not silently switch the request to a different cloud provider.
 
+## Default model IDs
+
+The preview defaults to `gpt-6-luna` for OpenAI and `claude-sonnet-5-5` for Claude. These are editable in Settings. The IDs were checked against the providers' model documentation on December 28, 2026; availability can still depend on the API account.
+
+## Conversation history sharing
+
+Conversation history is off by default. When the user explicitly enables **อนุญาตแชร์ประวัติแชต**, RAY may include up to the most recent eight messages in remote prompts. Turn it off for local-only or private conversations. The current implementation sends a bounded text excerpt, not the full local database.
+
 ## Configure collaborative mode
 
 1. Save both an OpenAI API key and a Claude API key on the device.
