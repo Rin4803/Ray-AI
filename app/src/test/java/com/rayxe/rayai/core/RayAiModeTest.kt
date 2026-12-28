@@ -23,5 +23,12 @@ class RayAiModeTest {
         assertEquals(RayAiMode.LOCAL_ONLY, settings.mode)
         assertEquals(false, settings.shareScreenContext)
         assertEquals(false, settings.shareMemories)
+        assertEquals(false, settings.shareConversationHistory)
+    }
+
+    @Test
+    fun defaultProviderModelIdsMatchPublishedApiModels() {
+        assertEquals("gpt-6-luna", RayRemoteSettings.DEFAULT_OPENAI_MODEL)
+        assertEquals("claude-sonnet-5-5", RayRemoteSettings.DEFAULT_ANTHROPIC_MODEL)
     }
 }
